@@ -29,7 +29,7 @@ ratio would wobble with a different draw of crossings. They don't say why it is 
 import collections, csv, math, os, random, sys, zipfile
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))  # -I leaves the script's folder off the path
-from lib import events, interval, pooled, rate, ratio, read_shp, wildlife_at_intersections  # noqa: E402
+from lib import crossing_events, interval, pooled, rate, ratio, read_shp, wildlife_at_intersections  # noqa: E402
 
 LAT0, LON0 = 43.58, -79.64
 M_DEG = 111_200
@@ -118,36 +118,9 @@ class Areas:
 
 def events_per_crossing(reports, places, days, compared):
     """{crossing id: events} and what couldn't be given to a compared crossing: {reason: events}.
-
-    Reports are first tied to their crossing and only then merged into events, so
-    two reports of one animal count once even if they name different pairs of the
-    streets that meet there. A pair that meets at several crossings close together
-    shares its events equally between those of them that are compared: the report
-    doesn't say which carriageway.
-    """
-    rows = []
-    for pair, when in reports:
-        p = places.get(pair)
-        if p is None:
-            raise ValueError(f"places.csv has no row for {' / '.join(pair)}: run tools/places again")
-        ids = sorted(set(p["ids"].split()))
-        if p["match"] not in ("one", "near"):
-            key = ("lost", p["match"], pair)
-        elif not ids:
-            key = ("lost", "no id", pair)
-        else:
-            good = tuple(i for i in ids if i in compared)
-            key = ("at", good) if good else ("lost", "elsewhere", tuple(ids))
-        rows.append((key, when))
-    per = collections.defaultdict(float)
-    lost = collections.Counter()
-    for key, times in events(rows, days).items():
-        if key[0] == "at":
-            for ident in key[1]:
-                per[ident] += len(times) / len(key[1])
-        else:
-            lost[key[1]] += len(times)
-    return per, lost
+    See lib.crossing_events for how reports become events."""
+    at, lost = crossing_events(reports, places, days, compared)
+    return collections.defaultdict(float, {ident: sum(share for _, share in got) for ident, got in at.items()}), lost
 
 
 def band_of(d):

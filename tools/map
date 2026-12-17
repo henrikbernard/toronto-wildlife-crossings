@@ -18,7 +18,7 @@ LON0, LAT0 (about 0.8 m and 1.1 m).
 import collections, csv, datetime, json, math, os, struct, sys, zipfile
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))  # -I leaves the script's folder off the path
-from lib import events, read_shp, shapefile_polygons, wildlife_at_intersections  # noqa: E402, F401
+from lib import events, nice, read_shp, shapefile_polygons, wildlife_at_intersections  # noqa: E402, F401
 
 LON0, LAT0 = -79.64, 43.58
 M_LAT = 1.112                                  # metres per unit north
@@ -107,15 +107,6 @@ def lines(centreline_rows, tol=8):
         except (ValueError, KeyError, IndexError, TypeError):
             continue  # one unreadable line only leaves a gap in the background
     return dict(out)
-
-
-def nice(name):
-    """BAYVIEW AVE -> Bayview Ave; O'CONNOR -> O'Connor; SEWELL'S -> Sewell's."""
-    words = []
-    for w in name.split():
-        head, sep, tail = w.partition("'")
-        words.append(head.capitalize() + sep + (tail.capitalize() if len(tail) > 1 else tail.lower()))
-    return " ".join(words)
 
 
 def records(reports, places, days):

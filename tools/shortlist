@@ -1,0 +1,154 @@
+#!/usr/bin/env python3
+"""Name the places: arterial intersections near a ravine, ranked by dead-wildlife events.
+
+Usage: python3 -I tools/shortlist [--top N] [--near M] [--days N] [--from YEAR] [data_dir]
+       (defaults: top 25, 100 m, 3 days, 2013, data)
+Reads  data/traffic.csv    the compared intersections with ravine distance and traffic (tools/traffic)
+       data/crossings.csv, data/places.csv (tools/places), data/dead_animals.csv
+Writes data/shortlist.csv: rank, name, road_class, events, recent, years, ravine_m, day_volume, lat, lon, id
+
+The earlier tools found three things that go with more events: a big road, many cars,
+a ravine close by. This lists the intersections where they meet: on a major or minor
+arterial, inside a ravine protection area or within M metres of one. Ranked by events.
+  events  all events since YEAR (fractions where a divided road shares them)
+  recent  those in the last five calendar years of the data
+  years   in how many of the years since YEAR there was at least one
+  name    the pair of street names most reports used for the place
+
+A ranking by reports is a ranking of where animals were found and somebody called.
+It is a list of places worth a visit, not a measurement of danger.
+"""
+import collections, csv, math, os, sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))  # -I leaves the script's folder off the path
+from lib import crossing_events, nice, wildlife_at_intersections  # noqa: E402
+
+CLASSES = ("major arterial", "minor arterial")
+OUT = ["rank", "name", "road_class", "events", "recent", "years", "ravine_m", "day_volume", "lat", "lon", "id"]
+
+
+def names_for(reports, places, wanted):
+    """{crossing id: the pair of names most reports used for it}; ties go to the first in the alphabet."""
+    votes = collections.defaultdict(collections.Counter)
+    for pair, _ in reports:
+        p = places.get(pair)
+        if p and p["match"] in ("one", "near"):
+            for ident in set(p["ids"].split()) & wanted:
+                votes[ident][pair] += 1
+    return {ident: min(c, key=lambda pair: (-c[pair], pair)) for ident, c in votes.items()}
+
+
+def rank(rows, at, first_year, last_year):
+    """Shortlist records for the given crossings (dicts with id, cls, ravine_m, day_volume), busiest first."""
+    recent_from = last_year - 4
+    out = []
+    for c in rows:
+        got = at.get(c["id"], [])
+        out.append({**c,
+                    "events": sum(share for _, share in got),
+                    "recent": sum(share for t, share in got if t.year >= recent_from),
+                    "years": len({t.year for t, _ in got if first_year <= t.year <= last_year})})
+    # rounded for the order only: thirds and halves don't add up exactly in floating point
+    out.sort(key=lambda r: (-round(r["events"], 6), -round(r["recent"], 6), r["id"]))
+    return out
+
+
+def amount(x):
+    """A count that may be a fraction: 7718, 0.5, 12.3."""
+    return f"{x:.1f}".rstrip("0").rstrip(".")
+
+
+def main(argv):
+    opts = {"--top": 25, "--near": 100.0, "--days": 3.0, "--from": 2013}
+    args = argv[1:]
+    data = None
+    while args:
+        a = args.pop(0)
+        if a in opts:
+            try:
+                opts[a] = float(args.pop(0)) if a in ("--near", "--days") else int(args.pop(0))
+            except (IndexError, ValueError):
+                print(f"{a} needs a number", file=sys.stderr)
+                return 1
+        elif data is None and not a.startswith("-"):
+            data = a
+        else:
+            print(__doc__, file=sys.stderr)
+            return 1
+    if not (math.isfinite(opts["--days"]) and opts["--days"] >= 0 and math.isfinite(opts["--near"]) and opts["--near"] >= 0
+            and opts["--top"] >= 1):
+        print("--days and --near must be 0 or more, --top at least 1", file=sys.stderr)
+        return 1
+    if data is None:
+        data = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "data")
+    try:
+        with open(os.path.join(data, "traffic.csv"), newline="", encoding="utf-8") as fh:
+            compared = [{"id": r["id"], "cls": r["road_class"], "ravine_m": float(r["ravine_m"]), "listed": float(r["events"]),
+                         "day_volume": float(r["day_volume"]) if r["day_volume"] else None} for r in csv.DictReader(fh)]
+        with open(os.path.join(data, "crossings.csv"), newline="", encoding="utf-8") as fh:
+            where = {r["id"]: (r["lat"], r["lon"]) for r in csv.DictReader(fh)}
+        with open(os.path.join(data, "places.csv"), newline="", encoding="utf-8") as fh:
+            places = {(r["street_a"], r["street_b"]): r for r in csv.DictReader(fh)}
+        reports = wildlife_at_intersections(os.path.join(data, "dead_animals.csv"), opts["--from"])
+        at, _ = crossing_events(reports, places, opts["--days"], {c["id"] for c in compared})
+    except (OSError, ValueError, KeyError, csv.Error) as e:
+        print(f"could not read the inputs: {e} (run the other tools first, up to tools/traffic)", file=sys.stderr)
+        return 1
+    if not compared or not reports:
+        print("nothing to list: no intersections or no reports", file=sys.stderr)
+        return 1
+
+    # traffic.csv carries the events tools/ravines counted at each crossing. If ours
+    # differ anywhere, the files were built from different reports or settings, and
+    # the list would mislead.
+    ours = sum(share for got in at.values() for _, share in got)
+    off = [c["id"] for c in compared if abs(sum(share for _, share in at.get(c["id"], [])) - c["listed"]) > 0.01]
+    if off:
+        print(f"traffic.csv and this run count different events at {len(off)} intersections (e.g. id {off[0]}): run "
+              "tools/ravines and tools/traffic again, and use the same --days and --from here", file=sys.stderr)
+        return 1
+    if ours <= 0:
+        print("no events at any compared intersection: nothing to rank", file=sys.stderr)
+        return 1
+
+    years = sorted({t.year for _, t in reports})
+    first, last = years[0], years[-1]
+    chosen = [c for c in compared if c["cls"] in CLASSES and c["ravine_m"] <= opts["--near"]]
+    if not chosen:
+        print("no arterial intersections that near a ravine", file=sys.stderr)
+        return 1
+    ranked = rank(chosen, at, first, last)
+    names = names_for(reports, places, {c["id"] for c in chosen})
+
+    def name(r):
+        pair = names.get(r["id"])
+        return f"{nice(pair[0])} / {nice(pair[1])}" if pair else "(never reported)"
+
+    out = os.path.join(data, "shortlist.csv")
+    with open(out + ".part", "w", newline="", encoding="utf-8") as fh:
+        w = csv.writer(fh)
+        w.writerow(OUT)
+        for n, r in enumerate(ranked, 1):
+            lat, lon = where.get(r["id"], ("", ""))
+            w.writerow([n, name(r), r["cls"], f"{r['events']:g}", f"{r['recent']:g}", r["years"], f"{r['ravine_m']:.0f}",
+                        "" if r["day_volume"] is None else f"{r['day_volume']:.0f}", lat, lon, r["id"]])
+    os.replace(out + ".part", out)
+
+    top = ranked[:opts["--top"]]
+    in_list = sum(r["events"] for r in ranked)
+    print(f"{len(ranked)} arterial intersections within {opts['--near']:g} m of a ravine area "
+          f"({len(ranked) / len(compared):.1%} of the {len(compared)} compared) have {amount(in_list)} events, "
+          f"{in_list / ours:.1%} of all, {first}-{last}")
+    print(f"the busiest {len(top)} of them have {amount(sum(r['events'] for r in top))}\n")
+    print(f"{'':>3s} {'events':>6s} {'since':>6s} {'years':>6s} {'ravine':>7s} {'vehicles':>9s}")
+    print(f"{'':>3s} {'':>6s} {last - 4:>6d} {'of ' + str(len(years)):>6s} {'m':>7s} {'a day':>9s}  intersection")
+    for n, r in enumerate(top, 1):
+        vol = "" if r["day_volume"] is None else f"{r['day_volume']:.0f}"
+        print(f"{n:3d} {r['events']:6.1f} {r['recent']:6.1f} {r['years']:6d} {r['ravine_m']:7.0f} {vol:>9s}  "
+              f"{name(r)} ({r['cls'].split()[0]})")
+    print("\nwrote", out)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

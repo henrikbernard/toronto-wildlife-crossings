@@ -15,8 +15,8 @@ def load(name):
     return mod
 
 
-extract, hotspots, places, mapper, fetch, ravines, traffic = (
-    load(n) for n in ("extract", "hotspots", "places", "map", "fetch", "ravines", "traffic"))
+extract, hotspots, places, mapper, fetch, ravines, traffic, shortlist = (
+    load(n) for n in ("extract", "hotspots", "places", "map", "fetch", "ravines", "traffic", "shortlist"))
 HEAD = ",".join(extract.HEADER) + "\r\n"
 
 
@@ -638,6 +638,86 @@ class Traffic(unittest.TestCase):
             self.assertEqual(run(traffic, "--boot", "5", d)[0], 1)
             self.assertEqual(run(traffic, "--boot")[0], 1)
             self.assertEqual(run(traffic, os.path.join(d, "missing"))[0], 1)
+
+
+class Shortlist(unittest.TestCase):
+    def test_names_for(self):
+        t = datetime.datetime(2020, 1, 1)
+        where = {("A", "B"): {"match": "one", "ids": "7"}, ("A", "C"): {"match": "one", "ids": "7"},
+                 ("D", "E"): {"match": "near", "ids": "8 9"}, ("F", "G"): {"match": "several", "ids": "7 8"}}
+        reports = [(("A", "C"), t)] * 3 + [(("A", "B"), t)] * 3 + [(("D", "E"), t), (("F", "G"), t), (("X", "Y"), t)]
+        got = shortlist.names_for(reports, where, {"7", "8"})
+        self.assertEqual(got, {"7": ("A", "B"), "8": ("D", "E")})   # a tie goes to the first in the alphabet; 9 wasn't asked for
+
+    def test_rank(self):
+        t = lambda y: datetime.datetime(y, 6, 1)
+        at = {"1": [(t(2013), 1.0), (t(2025), 1.0), (t(2025), 0.5)], "2": [(t(2022), 1.0), (t(2023), 1.0), (t(2024), 0.5)],
+              "3": [(t(2014), 1.0)]}
+        rows = [{"id": i, "cls": "major arterial", "ravine_m": 5.0, "day_volume": None} for i in ("3", "2", "1", "4")]
+        got = shortlist.rank(rows, at, 2013, 2026)
+        self.assertEqual([(r["id"], r["events"], r["recent"], r["years"]) for r in got],
+                         [("2", 2.5, 2.5, 3), ("1", 2.5, 1.5, 2), ("3", 1.0, 0.0, 1), ("4", 0, 0, 0)])   # equal events: the more recent first
+        # seven thirds and two-and-a-third are the same number, whatever floating point makes of them
+        third = [(t(2025), 1 / 3)] * 7
+        mixed = [(t(2013), 1.0), (t(2014), 1.0), (t(2013), 1 / 3)]
+        got = shortlist.rank(rows[:2], {"3": mixed, "2": third}, 2013, 2026)
+        self.assertEqual([r["id"] for r in got], ["2", "3"])
+        self.assertEqual([shortlist.amount(x) for x in (7718.0, 0.5, 12.34, 0)], ["7718", "0.5", "12.3", "0"])
+
+    def test_end_to_end(self):
+        with tempfile.TemporaryDirectory() as d:
+            def write(name, header, rows):
+                with open(os.path.join(d, name), "w", newline="") as fh:
+                    w = csv.writer(fh)
+                    w.writerow(header)
+                    w.writerows(rows)
+            write("traffic.csv", traffic.OUT, [
+                ["1", "major arterial", "3", "20.0", "30000", "", "", "", ""],
+                ["2", "minor arterial", "1", "0.0", "", "", "", "", ""],
+                ["3", "major arterial", "2", "400.0", "", "", "", "", ""],      # too far from a ravine
+                ["4", "local", "1", "5.0", "", "", "", "", ""],                 # not an arterial
+                ["5", "major arterial", "0", "99.6", "", "", "", "", ""]])      # near, never reported
+            write("crossings.csv", places.CROSSINGS, [[str(i), f"43.7{i}", "-79.4", "local", "2"] for i in range(1, 6)])
+            write("places.csv", places.OUT, [
+                ["MAIN ST", "O'CONNOR DR", "one", "road", "", "", "0", "", "1"], ["MAIN ST", "SIDE RD", "one", "road", "", "", "0", "", "2"],
+                ["FAR RD", "MAIN ST", "one", "road", "", "", "0", "", "3"], ["LANE", "MAIN ST", "one", "road", "", "", "0", "", "4"]])
+            rows = [("2013-05-01", "MAIN ST", "O'CONNOR DR"), ("2020-05-01", "MAIN ST", "O'CONNOR DR"), ("2026-05-01", "MAIN ST", "O'CONNOR DR"),
+                    ("2024-01-01", "MAIN ST", "SIDE RD"), ("2015-01-01", "FAR RD", "MAIN ST"), ("2016-01-01", "FAR RD", "MAIN ST"),
+                    ("2015-01-01", "LANE", "MAIN ST")]
+            write("dead_animals.csv", extract.OUT, [[f"{day} 09:00:00", "wildlife", "Closed", "intersection", "", a, b, "W", "t"] for day, a, b in rows])
+            code, out, err = run(shortlist, "--top", "2", d)
+            self.assertEqual((code, err), (0, ""))
+            self.assertIn("3 arterial intersections within 100 m of a ravine area (60.0% of the 5 compared) have 4 events, 57.1% of all, 2013-2026", out)
+            self.assertRegex(out, r"1\s+3\.0\s+1\.0\s+3\s+20\s+30000\s+Main St / O'Connor Dr \(major\)")
+            self.assertRegex(out, r"2\s+1\.0\s+1\.0\s+1\s+0\s+Main St / Side Rd \(minor\)")
+            self.assertNotIn("never reported", out)   # third in rank, and only two were asked for
+            with open(os.path.join(d, "shortlist.csv"), newline="") as fh:
+                got = list(csv.reader(fh))
+            self.assertEqual(got[0], shortlist.OUT)
+            self.assertEqual(got[1], ["1", "Main St / O'Connor Dr", "major arterial", "3", "1", "3", "20", "30000", "43.71", "-79.4", "1"])
+            self.assertEqual(got[3], ["3", "(never reported)", "major arterial", "0", "0", "0", "100", "", "43.75", "-79.4", "5"])
+            self.assertEqual(len(got), 4)
+            # other settings than the files were built with: refuse instead of listing numbers that don't match
+            code, _, err = run(shortlist, "--from", "2020", d)
+            self.assertEqual(code, 1)
+            self.assertIn("count different events at 3 intersections", err)
+            # the same total moved between two crossings must be noticed too
+            write("traffic.csv", traffic.OUT, [
+                ["1", "major arterial", "2", "20.0", "30000", "", "", "", ""], ["2", "minor arterial", "2", "0.0", "", "", "", "", ""],
+                ["3", "major arterial", "2", "400.0", "", "", "", "", ""], ["4", "local", "1", "5.0", "", "", "", "", ""],
+                ["5", "major arterial", "0", "99.6", "", "", "", "", ""]])
+            self.assertIn("count different events at 2 intersections", run(shortlist, d)[2])
+            # nothing reported at any compared crossing: say so instead of dividing by zero
+            write("traffic.csv", traffic.OUT, [["5", "major arterial", "0", "99.6", "", "", "", "", ""]])
+            self.assertIn("nothing to rank", run(shortlist, d)[2])
+            write("traffic.csv", traffic.OUT, [
+                ["1", "major arterial", "3", "20.0", "30000", "", "", "", ""], ["2", "minor arterial", "1", "0.0", "", "", "", "", ""],
+                ["3", "major arterial", "2", "400.0", "", "", "", "", ""], ["4", "local", "1", "5.0", "", "", "", "", ""],
+                ["5", "major arterial", "0", "99.6", "", "", "", "", ""]])
+            self.assertEqual(run(shortlist, "--near", "1", d)[0], 0)
+            for bad in (["--top", "0"], ["--near", "-1"], ["--days", "nan"], ["--top"], ["--nope"]):
+                self.assertEqual(run(shortlist, *bad, d)[0], 1)
+            self.assertEqual(run(shortlist, os.path.join(d, "missing"))[0], 1)
 
 
 class Fetch(unittest.TestCase):

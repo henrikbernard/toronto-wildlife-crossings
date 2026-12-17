@@ -24,6 +24,10 @@ and caveats are in [FINDINGS.md](FINDINGS.md).
   intersections has about 1.5 times the events. Streets that are faster but equally
   busy show no difference, and on arterials neither does the number of pedestrians.
 
+- **A shortlist.** 1,685 arterial intersections close to a ravine have a fifth of all
+  events. The busiest are named in FINDINGS.md; most had an event in every one of the
+  14 years.
+
 These are reports, not deaths: the data has no species and no cause of death.
 
 ## About this project
@@ -78,6 +82,8 @@ Run them in this order:
   areas, inside each road class.
 - `python3 -I tools/traffic` asks whether events follow the number of cars, their speed
   or the number of pedestrians, each with the others held equal.
+- `python3 -I tools/shortlist` names the places: arterial intersections near a ravine,
+  ranked by events.
 - `python3 -I tools/map` builds the data files for the map page in `map/`.
 - `python3 -I test/test_tools.py` runs the tests.
 

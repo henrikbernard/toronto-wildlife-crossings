@@ -131,3 +131,49 @@ def interval(stat, groups, boot, rng):
     got = [v for v in got if not math.isnan(v)]
     got.sort()
     return got[int(0.025 * (len(got) - 1))], got[int(math.ceil(0.975 * (len(got) - 1)))]
+
+
+def nice(name):
+    """BAYVIEW AVE -> Bayview Ave; O'CONNOR -> O'Connor; SEWELL'S -> Sewell's."""
+    words = []
+    for w in name.split():
+        head, sep, tail = w.partition("'")
+        words.append(head.capitalize() + sep + (tail.capitalize() if len(tail) > 1 else tail.lower()))
+    return " ".join(words)
+
+
+def crossing_events(reports, places, days, compared):
+    """Tie reports to crossings, then merge them into events.
+
+    reports: ((street_a, street_b), datetime) pairs; places: the rows of places.csv by
+    pair; compared: the crossing ids that count. Returns
+      {crossing id: [(event start, share), ...]}  and  {reason: events not given to any}.
+    Reports are tied to their crossing first and merged afterwards, so two reports of
+    one animal count once even if they name different pairs of the streets that meet
+    there. A pair that meets at several crossings close together shares each event
+    equally between those of them that are compared (share 1/2, 1/3, ...): the report
+    doesn't say which carriageway.
+    """
+    rows = []
+    for pair, when in reports:
+        p = places.get(pair)
+        if p is None:
+            raise ValueError(f"places.csv has no row for {' / '.join(pair)}: run tools/places again")
+        ids = sorted(set(p["ids"].split()))
+        if p["match"] not in ("one", "near"):
+            key = ("lost", p["match"], pair)
+        elif not ids:
+            key = ("lost", "no id", pair)
+        else:
+            good = tuple(i for i in ids if i in compared)
+            key = ("at", good) if good else ("lost", "elsewhere", tuple(ids))
+        rows.append((key, when))
+    at = collections.defaultdict(list)
+    lost = collections.Counter()
+    for key, times in events(rows, days).items():
+        if key[0] == "at":
+            for ident in key[1]:
+                at[ident] += [(t, 1 / len(key[1])) for t in times]
+        else:
+            lost[key[1]] += len(times)
+    return at, lost

@@ -127,14 +127,49 @@ counted places aren't a random sample. A count is one day, or a few. Events are 
 2013 on, most counts are recent. A band still has some spread inside it. Speed is
 measured mid-block on the busiest street touching the intersection, not at it.
 
+## 2026-12-17: a shortlist of places
+
+`tools/shortlist` lists the intersections where the three findings meet: on a major or
+minor arterial, and inside a ravine protection area or within 100 m of one. There are
+1,685 of them, 5.8% of the compared intersections, with 7,718 events: a fifth of all.
+The busiest 25 have 1,317. The full ranked list is written to `data/shortlist.csv`.
+
+| | Intersection | Events 2013-2026 | Since 2022 | Years with an event, of 14 | Ravine area, m | Vehicles a day |
+|---|---|---|---|---|---|---|
+| 1 | Black Creek Dr / Lawrence Ave W | 77 | 19 | 14 | 8 | 54,100 |
+| 2 | Dufferin St / Finch Ave W | 73 | 24 | 14 | 26 | 45,800 |
+| 3 | Lawrence Ave E / Leslie St | 71 | 16 | 14 | 81 | 20,800 |
+| 4 | Wilson Ave / Yonge St | 64 | 15 | 13 | 10 | 47,800 |
+| 5 | Park Rd / Rosedale Valley Trl | 61 | 19 | 14 | 0 | 9,500 |
+| 6 | Bayview Ave / York Mills Rd | 59 | 9 | 13 | 54 | 22,300 |
+| 7 | Eglinton Ave E / Leslie St | 57 | 14 | 14 | 7 | 26,000 |
+| 8 | Bayview Ave / Lawrence Ave E | 56 | 18 | 13 | 34 | 37,500 |
+| 9 | Ellesmere Rd / Morningside Ave | 55 | 12 | 14 | 13 | 24,600 |
+| 10 | Bayview Ave / Steeles Ave E | 54 | 24 | 14 | 13 | 43,400 |
+| 11 | St Clair Ave E / Warden Ave | 52 | 12 | 14 | 16 | 30,300 |
+| 12 | Ellesmere Rd / McCowan Rd | 51 | 13 | 14 | 30 | 42,900 |
+| 13 | Eglinton Ave W / Jane St | 49 | 10 | 13 | 0 | not counted |
+| 14 | Finch Ave W / Humber River E Branch | 49 | 8 | 13 | 10 | 30,500 |
+| 15 | Ellis Ave / The Queensway | 48 | 12 | 14 | 9 | 23,300 |
+
+Nearly all of them had an event in every single year.
+
+Not on this list, because the reports can't be pinned to one crossing: Bayview Ave /
+Pottery Rd (86 events; the two streets meet twice, a kilometre apart, both in the Don
+valley) and Beltline Trl / Rosedale Valley Trl (125 events; names the city's file no
+longer has). Both belong on any list of places to look at.
+
+This is a ranking of where animals were found and somebody called the city. It says
+where to go and look. It doesn't say what would help at each place.
+
 Open questions:
 - Tell road deaths from other deaths (drop trail and park junctions; compare with the
   distemper outbreaks).
-- What could be done at a busy arterial near a ravine? Volume can't be changed, so
-  the candidates are what road ecology uses: fencing that leads to an existing culvert
-  or bridge, and openings under the road. Which of the busiest places already have a
-  culvert or bridge nearby? (The city's centreline file marks rivers; bridges need
-  another source.)
+- What could be done at the places on the shortlist? Volume can't be changed, so the
+  candidates are what road ecology uses: fencing that leads to an existing culvert or
+  bridge, and openings under the road. Which of them already have a culvert or bridge
+  nearby? (The city's centreline file marks rivers; bridges need another source.)
+  Someone has to go and look: is there a fence, a gap in it, a path worn by animals?
 - One model for volume, speed, pedestrians, road class and ravine distance together,
   as a check on the band-by-band comparisons.
 - Time: are the arterial events seasonal in the same way as the rest?
