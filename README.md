@@ -1,7 +1,7 @@
-# roadkill
+# Toronto wildlife crossings
 
-Finding out where and when animals die on city roads, so that something can be done
-about it. The animals in question are the ones a city has most of: raccoons, skunks
+Finding out where and when animals die on Toronto's roads (roadkill), so that
+something can be done about it. The animals in question are the ones a city has most of: raccoons, skunks
 and squirrels. Nobody's budget covers them: they are too common for conservation and
 too small to damage a car.
 
