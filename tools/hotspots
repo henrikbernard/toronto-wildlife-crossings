@@ -1,0 +1,168 @@
+#!/usr/bin/env python3
+"""Do dead-wildlife reports come back to the same intersections year after year?
+
+Usage: python3 -I tools/hotspots [--days N] [--top N] [--from YEAR] [--to YEAR] [table.csv]
+       (defaults: 3 days, top 25, 2013 to the last year in the table, data/dead_animals.csv)
+
+Uses only wildlife reports placed at an intersection. Reports at the same
+intersection less than N days after the one before count as one event, since
+several people often report the same animal.
+
+It prints
+  - events per year,
+  - how concentrated they are,
+  - a split test: the years are dealt alternately into two halves that share no
+    reports. If chance alone decided where animals are reported, the busiest
+    intersections of one half would rarely be the busiest of the other. The
+    number given for "unrelated" is what two sets of those sizes, drawn at random
+    from the intersections seen in these years, would share. Toronto has more
+    intersections than were ever seen here, so true chance agreement is lower still,
+  - the busiest intersections with their events per year.
+A repeat shows that something about the place is stable. It does not show what:
+more animals, more traffic and more passers-by who report all look the same here.
+"""
+import collections, csv, datetime, os, sys
+
+
+def events(rows, days):
+    """rows: (intersection, datetime) pairs. Returns {intersection: [event start times]}."""
+    by = collections.defaultdict(list)
+    for where, when in rows:
+        by[where].append(when)
+    gap = datetime.timedelta(days=days)
+    out = {}
+    for where, times in by.items():
+        times.sort()
+        kept = [times[0]]
+        last = times[0]
+        for t in times[1:]:
+            if t - last >= gap:
+                kept.append(t)
+            last = t  # a chain of reports stays one event
+        out[where] = kept
+    return out
+
+
+def ranks(values):
+    """Average ranks (ties share the mean rank), 1-based."""
+    order = sorted(range(len(values)), key=values.__getitem__)
+    r = [0.0] * len(values)
+    i = 0
+    while i < len(order):
+        j = i
+        while j + 1 < len(order) and values[order[j + 1]] == values[order[i]]:
+            j += 1
+        for k in range(i, j + 1):
+            r[order[k]] = (i + j) / 2 + 1
+        i = j + 1
+    return r
+
+
+def pearson(x, y):
+    n = len(x)
+    mx, my = sum(x) / n, sum(y) / n
+    sxy = sum((a - mx) * (b - my) for a, b in zip(x, y))
+    sxx = sum((a - mx) ** 2 for a in x)
+    syy = sum((b - my) ** 2 for b in y)
+    return sxy / (sxx * syy) ** 0.5 if sxx and syy else float("nan")
+
+
+def busiest(counts, n):
+    """Every key at least as busy as the n-th busiest. Ties at the cut all come
+    along (so the set can be larger than n) and keys without events never do:
+    picking among equals by name would make two halves agree by spelling alone."""
+    vals = sorted((v for v in counts.values() if v > 0), reverse=True)
+    if not vals:
+        return set()
+    cut = vals[min(n, len(vals)) - 1]
+    return {k for k, v in counts.items() if v >= cut}
+
+
+def main(argv):
+    opts = {"--days": 3.0, "--top": 25, "--from": 2013, "--to": None}
+    args = argv[1:]
+    path = None
+    while args:
+        a = args.pop(0)
+        if a in opts:
+            if not args:
+                print(f"{a} needs a value", file=sys.stderr)
+                return 1
+            opts[a] = float(args.pop(0)) if a == "--days" else int(args.pop(0))
+        elif path is None and not a.startswith("-"):
+            path = a
+        else:
+            print(__doc__, file=sys.stderr)
+            return 1
+    if opts["--days"] < 0 or opts["--top"] < 1:
+        print("--days must be 0 or more and --top at least 1", file=sys.stderr)
+        return 1
+    if path is None:
+        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "data", "dead_animals.csv")
+
+    rows = []
+    reports = collections.Counter()
+    with open(path, newline="", encoding="utf-8") as fh:
+        for r in csv.DictReader(fh):
+            if r["kind"] != "wildlife" or r["place"] != "intersection":
+                continue
+            when = datetime.datetime.strptime(r["created"], "%Y-%m-%d %H:%M:%S")
+            if when.year < opts["--from"] or (opts["--to"] is not None and when.year > opts["--to"]):
+                continue
+            rows.append((r["street_a"] + " / " + r["street_b"], when))
+            reports[when.year] += 1
+    if not rows:
+        print("no wildlife reports at intersections in that range", file=sys.stderr)
+        return 1
+    ev = events(rows, opts["--days"])
+    years = sorted(reports)
+    per = {w: collections.Counter(t.year for t in ts) for w, ts in ev.items()}
+    total = {w: len(ts) for w, ts in ev.items()}
+    n_ev = sum(total.values())
+
+    print(f"wildlife reports at intersections, {years[0]}-{years[-1]}: {len(rows)} reports, "
+          f"{n_ev} events (reports under {opts['--days']:g} days apart merged), {len(ev)} intersections")
+    print("\nyear  reports  events")
+    for y in years:
+        print(f"{y}  {reports[y]:7d} {sum(c[y] for c in per.values()):7d}")
+
+    ranked = sorted(total.values(), reverse=True)
+    print("\nconcentration:")
+    for share in (0.01, 0.05, 0.10):
+        k = max(1, round(len(ranked) * share))
+        print(f"  busiest {share:.0%} of intersections ({k}): {sum(ranked[:k]) / n_ev:.1%} of events")
+    print(f"  intersections with a single event in all those years: {sum(v == 1 for v in ranked)}")
+
+    half = [{}, {}]
+    for w, c in per.items():
+        for i, y in enumerate(years):
+            half[i % 2][w] = half[i % 2].get(w, 0) + c[y]
+    names = sorted(ev)
+    a = [half[0].get(w, 0) for w in names]
+    b = [half[1].get(w, 0) for w in names]
+    if len(years) < 2:
+        print("\nsplit test: needs at least two years")
+    else:
+        print(f"\nsplit test: half A = {years[0::2]}, half B = {years[1::2]}")
+        print(f"  rank correlation of events per intersection between the halves: {pearson(ranks(a), ranks(b)):.2f}")
+        for n in (50, 100, 500):
+            ta, tb = busiest(half[0], n), busiest(half[1], n)
+            if max(len(ta), len(tb)) * 2 > len(names):
+                continue  # too few intersections for a "busiest n" to mean anything
+            print(f"  busiest {n} of A ({len(ta)} with ties) and of B ({len(tb)}): {len(ta & tb)} in both; "
+                  f"{len(ta) * len(tb) / len(names):.1f} if the two sets were unrelated")
+        for lo in (3, 5, 10):
+            grp = [w for w in names if half[0].get(w, 0) >= lo]
+            if grp:
+                print(f"  intersections with {lo}+ events in A ({len(grp)}): {sum(half[1].get(w, 0) for w in grp) / len(grp):.1f} "
+                      f"events each in B; all intersections: {sum(b) / len(names):.2f}")
+
+    print(f"\nbusiest {opts['--top']} intersections (events per year)")
+    print("total  " + " ".join(f"{y % 100:02d}" for y in years) + "  intersection")
+    for w in sorted(total, key=lambda k: (-total[k], k))[:opts["--top"]]:
+        print(f"{total[w]:5d}  " + " ".join(f"{per[w][y]:2d}" for y in years) + "  " + w)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

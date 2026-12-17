@@ -1,0 +1,3 @@
+# Downloaded city data: public, large, and fetched again with tools/fetch
+data/
+__pycache__/

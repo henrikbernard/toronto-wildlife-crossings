@@ -1,0 +1,111 @@
+#!/usr/bin/env python3
+"""Download Toronto's "311 Service Requests - Customer Initiated" files into data/raw/.
+
+Usage: python3 -I tools/fetch [--force]
+Asks the city's open data catalogue (CKAN) for the dataset's file list and downloads
+each yearly ZIP and the readme. A file already present is fetched again only if the
+catalogue says it changed after our copy was downloaded (the current year's file
+changes monthly), or with --force. A download replaces the copy we have only if
+it really is a ZIP with one CSV inside.
+The downloads are untrusted data: nothing here unpacks or runs them.
+"""
+import datetime, json, os, re, sys, urllib.parse, urllib.request, zipfile
+
+CKAN = "https://ckan0.cf.opendata.inter.prod-toronto.ca"
+DATASET = "311-service-requests-customer-initiated"
+HOSTS = {"ckan0.cf.opendata.inter.prod-toronto.ca", "www.toronto.ca", "opendata.toronto.ca"}
+RAW = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "data", "raw")
+MAX = 500 * 1024 * 1024
+
+
+def check(url):
+    u = urllib.parse.urlsplit(url)
+    if u.scheme != "https" or u.hostname not in HOSTS:
+        raise ValueError(f"not a city open-data address: {url}")
+
+
+class CityOnly(urllib.request.HTTPRedirectHandler):
+    """Refuse a redirect that leaves the city's servers, before following it."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        check(newurl)
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+OPENER = urllib.request.build_opener(CityOnly)
+
+
+def get(url, limit):
+    check(url)
+    req = urllib.request.Request(url, headers={"User-Agent": "python-urllib"})
+    with OPENER.open(req, timeout=120) as r:
+        data = r.read(limit + 1)
+    if len(data) > limit:
+        raise ValueError(f"larger than {limit} bytes: {url}")
+    return data
+
+
+def changed_since(res, path, year, this_year):
+    """Has the catalogue's file changed after our copy at path was downloaded?"""
+    try:
+        stamp = datetime.datetime.fromisoformat(res.get("last_modified") or "")
+    except ValueError:
+        # No usable date: fetch again while the year may still be growing.
+        return year is None or year >= this_year - 1
+    if stamp.tzinfo is None:
+        stamp = stamp.replace(tzinfo=datetime.timezone.utc)  # CKAN stores UTC
+    return stamp.timestamp() > os.path.getmtime(path)
+
+
+def usable(path, yearly):
+    """A yearly file must be a ZIP with exactly one CSV; an xlsx is a ZIP too."""
+    try:
+        with zipfile.ZipFile(path) as z:
+            names = z.namelist()
+    except (zipfile.BadZipFile, OSError):
+        return False
+    return sum(n.lower().endswith(".csv") for n in names) == 1 if yearly else bool(names)
+
+
+def main():
+    force = "--force" in sys.argv[1:]
+    os.makedirs(RAW, exist_ok=True)
+    meta = json.loads(get(f"{CKAN}/api/3/action/package_show?id={DATASET}", 10**7))
+    this_year = datetime.date.today().year
+    failed = 0
+    for res in meta["result"]["resources"]:
+        fmt = (res.get("format") or "").lower()
+        years = re.findall(r"(?<!\d)(20[1-9]\d)(?!\d)", res["name"])
+        year = None
+        if fmt == "zip" and len(years) == 1:
+            year = int(years[0])
+            name = f"sr{year}.zip"
+        elif "readme" in res["name"].lower() and fmt == "xlsx":
+            name = "readme.xlsx"
+        else:
+            print("skipped (not a yearly file):", res["name"])
+            continue
+        path = os.path.join(RAW, name)
+        if os.path.exists(path) and not force and not changed_since(res, path, year, this_year):
+            print("have", name)
+            continue
+        tmp = path + ".part"
+        try:
+            data = get(res["url"], MAX)
+            with open(tmp, "wb") as f:
+                f.write(data)
+            if not usable(tmp, year is not None):
+                raise ValueError("the download is not the kind of file expected (kept the old copy, if any)")
+        except Exception as e:  # one bad file shouldn't stop the others
+            print(f"FAILED {name}: {e}", file=sys.stderr)
+            failed += 1
+            if os.path.exists(tmp):
+                os.remove(tmp)
+            continue
+        os.replace(tmp, path)
+        print(f"got {name}: {len(data) / 1e6:.1f} MB")
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
