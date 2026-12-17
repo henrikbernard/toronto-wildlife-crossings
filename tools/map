@@ -18,14 +18,13 @@ LON0, LAT0 (about 0.8 m and 1.1 m).
 import collections, csv, datetime, json, math, os, struct, sys, zipfile
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))  # -I leaves the script's folder off the path
-from lib import events, wildlife_at_intersections  # noqa: E402
+from lib import events, read_shp, shapefile_polygons, wildlife_at_intersections  # noqa: E402, F401
 
 LON0, LAT0 = -79.64, 43.58
 M_LAT = 1.112                                  # metres per unit north
 M_LON = 1.112 * math.cos(math.radians(43.7))   # metres per unit east
 LAYERS = {"Expressway": "express", "Major Arterial": "arterial", "River": "water",
           "Creek/Tributary": "water", "Major Shoreline": "shore", "Minor Shoreline (Land locked)": "shore"}
-MAX_SHP = 256 * 1024 * 1024
 # Roughly the city, with room to spare: a shape with a point outside is left out.
 LAT, LON = (43.4, 44.0), (-79.9, -78.9)
 
@@ -74,43 +73,9 @@ def area_m2(ring):
     return abs(s) / 2 * M_LON * M_LAT
 
 
-def shapefile_polygons(data):
-    """Rings of every polygon record in the bytes of a .shp file: [[ring, ...], ...]."""
-    if len(data) < 100 or struct.unpack(">i", data[:4])[0] != 9994:
-        raise ValueError("not a shapefile")
-    polys = []
-    off = 100
-    while off + 8 <= len(data):
-        length = struct.unpack(">i", data[off + 4:off + 8])[0] * 2
-        rec = data[off + 8:off + 8 + length]
-        off += 8 + length
-        if length < 4 or len(rec) < length:
-            raise ValueError("shapefile record cut short")
-        if struct.unpack("<i", rec[:4])[0] not in (5, 15, 25):  # polygon, with or without Z/M
-            continue  # e.g. an empty "null shape"
-        if length < 44:
-            raise ValueError("shapefile polygon cut short")
-        nparts, npoints = struct.unpack("<ii", rec[36:44])
-        if nparts < 1 or npoints < 1 or 44 + 4 * nparts + 16 * npoints > len(rec):
-            raise ValueError("shapefile polygon larger than its record")
-        starts = list(struct.unpack(f"<{nparts}i", rec[44:44 + 4 * nparts])) + [npoints]
-        if starts[0] != 0 or any(a >= b for a, b in zip(starts, starts[1:])):
-            raise ValueError("shapefile polygon with parts out of order")
-        base = 44 + 4 * nparts
-        xy = struct.unpack(f"<{2 * npoints}d", rec[base:base + 16 * npoints])
-        polys.append([[(xy[2 * k], xy[2 * k + 1]) for k in range(a, b)] for a, b in zip(starts, starts[1:])])
-    return polys
-
-
 def ravines(zpath, tol=12, min_area=2000):
-    with zipfile.ZipFile(zpath) as z:
-        shp = [i for i in z.infolist() if i.filename.lower().endswith(".shp")]
-        if len(shp) != 1 or shp[0].file_size > MAX_SHP:
-            raise ValueError("expected one .shp of reasonable size in the ravine file")
-        with z.open(shp[0]) as f:
-            data = f.read(MAX_SHP + 1)
     out = []
-    for rings in shapefile_polygons(data):
+    for rings in read_shp(zpath):
         kept = []
         for ring in rings:
             if not all(inside(x, y) for x, y in ring):

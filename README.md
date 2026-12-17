@@ -36,7 +36,10 @@ Run them in this order:
 - `python3 -I tools/extract` writes all dead-animal requests into `data/dead_animals.csv`
   and warns if a request type was renamed again.
 - `python3 -I tools/hotspots` tests whether the same intersections come back year after year.
-- `python3 -I tools/places` looks up where each reported intersection is (`data/places.csv`).
+- `python3 -I tools/places` looks up where each reported intersection is (`data/places.csv`)
+  and lists every intersection in the city with its road class (`data/crossings.csv`).
+- `python3 -I tools/ravines` compares events per intersection near and far from ravine
+  areas, inside each road class.
 - `python3 -I tools/map` builds the data files for the map page in `map/`.
 - `python3 -I test/test_tools.py` runs the tests.
 

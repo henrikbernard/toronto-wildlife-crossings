@@ -1,0 +1,304 @@
+#!/usr/bin/env python3
+"""Are dead-wildlife events more common where a street runs near a ravine?
+
+Usage: python3 -I tools/ravines [--near M] [--days N] [--from YEAR] [--boot N] [data_dir]
+       (defaults: 100 m, 3 days, 2013, 1000 resamples, data)
+Reads  data/crossings.csv and data/places.csv (from tools/places), data/dead_animals.csv,
+       data/raw/ravine.zip (the city's Ravine & Natural Feature Protection areas)
+Writes data/ravines.csv: id, road_class, ravine_m, events   (one row per crossing compared)
+
+The comparison is between street intersections, not between reports: every
+intersection in the city's file that has two or more street names and a street
+reaching it, whether or not anything was ever reported there. Each gets
+  - its distance to the nearest ravine area (0 inside one; capped at 500 m),
+  - its events: wildlife reports naming it. As in tools/hotspots, reports less than
+    N days apart count once, but here per crossing, not per pair of names, so the
+    total is slightly lower. Where two streets meet at several crossings close
+    together (a divided road), the events are shared equally between those
+    crossings, so the counts can be fractions.
+Busy roads collect more reports for many reasons, and big roads are also the ones
+that cross valleys. So near and far are compared inside each road class.
+
+Left out, on both sides of the comparison: events at pairs of streets that meet in
+several places (the report doesn't say where) and at names the city's file lacks.
+
+The ranges given are 95% bootstrap intervals: the crossings are drawn again with
+replacement, near and far separately inside each road class. They say how much the
+ratio would wobble with a different draw of crossings. They don't say why it is what it is.
+"""
+import collections, csv, math, os, random, sys, zipfile
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))  # -I leaves the script's folder off the path
+from lib import events, read_shp, wildlife_at_intersections  # noqa: E402
+
+LAT0, LON0 = 43.58, -79.64
+M_DEG = 111_200
+KX = math.cos(math.radians(43.7))
+CAP = 500.0           # distances beyond this are reported as this
+CELL = 100.0          # grid cell for finding nearby ravine edges, metres
+# Roughly the city, with room to spare. A ring with a point outside is left out: it
+# isn't a Toronto ravine, and its box could otherwise fill the grid with billions of cells.
+LAT, LON = (43.4, 44.0), (-79.9, -78.9)
+
+
+def in_city(lon, lat):
+    return LON[0] < lon < LON[1] and LAT[0] < lat < LAT[1]
+ORDER = ["expressway", "major arterial", "minor arterial", "collector", "local", "lane"]
+BANDS = [(0, 0, "inside a ravine area"), (0, 50, "within 50 m"), (50, 100, "50 to 100 m"),
+         (100, 250, "100 to 250 m"), (250, 500, "250 to 500 m"), (500, None, "500 m or more")]
+
+
+def xy(lat, lon):
+    """Metres east and north of a corner of the city; flat-earth is fine at this size."""
+    return (lon - LON0) * M_DEG * KX, (lat - LAT0) * M_DEG
+
+
+class Areas:
+    """Polygons (each a list of rings of (x, y) in metres) with a distance lookup."""
+
+    def __init__(self, polygons):
+        self.polys = []
+        self.poly_cells = collections.defaultdict(list)   # cell -> polygons whose box covers it
+        self.seg_cells = collections.defaultdict(list)    # cell -> edges passing through or near it
+        for rings in polygons:
+            rings = [r for r in rings if len(r) >= 3]
+            if not rings:
+                continue
+            xs = [p[0] for r in rings for p in r]
+            ys = [p[1] for r in rings for p in r]
+            n = len(self.polys)
+            self.polys.append(rings)
+            for cx in range(int(min(xs) // CELL), int(max(xs) // CELL) + 1):
+                for cy in range(int(min(ys) // CELL), int(max(ys) // CELL) + 1):
+                    self.poly_cells[(cx, cy)].append(n)
+            for ring in rings:
+                for a, b in zip(ring, ring[1:] + ring[:1]):
+                    if a == b:
+                        continue
+                    for cx in range(int(min(a[0], b[0]) // CELL), int(max(a[0], b[0]) // CELL) + 1):
+                        for cy in range(int(min(a[1], b[1]) // CELL), int(max(a[1], b[1]) // CELL) + 1):
+                            self.seg_cells[(cx, cy)].append((a[0], a[1], b[0], b[1]))
+
+    def inside(self, x, y):
+        """Even-odd rule per polygon, so a hole in a ravine area is outside it."""
+        for n in self.poly_cells.get((int(x // CELL), int(y // CELL)), ()):
+            hit = False
+            for ring in self.polys[n]:
+                x1, y1 = ring[-1]
+                for x2, y2 in ring:
+                    if (y1 > y) != (y2 > y) and x < x1 + (y - y1) * (x2 - x1) / (y2 - y1):
+                        hit = not hit
+                    x1, y1 = x2, y2
+            if hit:
+                return True
+        return False
+
+    def distance(self, x, y):
+        """Metres to the nearest area: 0 inside one, at most CAP."""
+        if self.inside(x, y):
+            return 0.0
+        best = CAP
+        cx, cy = int(x // CELL), int(y // CELL)
+        reach = int(CAP // CELL) + 1
+        for ring_no in range(reach + 1):                  # search outward, one square ring of cells at a time
+            if (ring_no - 1) * CELL >= best:
+                break                                     # nothing further out can be closer
+            for i in range(cx - ring_no, cx + ring_no + 1):
+                for j in range(cy - ring_no, cy + ring_no + 1):
+                    if max(abs(i - cx), abs(j - cy)) != ring_no:
+                        continue
+                    for ax, ay, bx, by in self.seg_cells.get((i, j), ()):
+                        dx, dy = bx - ax, by - ay
+                        t = max(0.0, min(1.0, ((x - ax) * dx + (y - ay) * dy) / (dx * dx + dy * dy)))
+                        d = math.hypot(x - ax - t * dx, y - ay - t * dy)
+                        if d < best:
+                            best = d
+        return best
+
+
+def events_per_crossing(reports, places, days, compared):
+    """{crossing id: events} and what couldn't be given to a compared crossing: {reason: events}.
+
+    Reports are first tied to their crossing and only then merged into events, so
+    two reports of one animal count once even if they name different pairs of the
+    streets that meet there. A pair that meets at several crossings close together
+    shares its events equally between those of them that are compared: the report
+    doesn't say which carriageway.
+    """
+    rows = []
+    for pair, when in reports:
+        p = places.get(pair)
+        if p is None:
+            raise ValueError(f"places.csv has no row for {' / '.join(pair)}: run tools/places again")
+        ids = sorted(set(p["ids"].split()))
+        if p["match"] not in ("one", "near"):
+            key = ("lost", p["match"], pair)
+        elif not ids:
+            key = ("lost", "no id", pair)
+        else:
+            good = tuple(i for i in ids if i in compared)
+            key = ("at", good) if good else ("lost", "elsewhere", tuple(ids))
+        rows.append((key, when))
+    per = collections.defaultdict(float)
+    lost = collections.Counter()
+    for key, times in events(rows, days).items():
+        if key[0] == "at":
+            for ident in key[1]:
+                per[ident] += len(times) / len(key[1])
+        else:
+            lost[key[1]] += len(times)
+    return per, lost
+
+
+def rate(counts):
+    return sum(counts) / len(counts) if counts else float("nan")
+
+
+def ratio(near, far):
+    """Events per crossing near, divided by events per crossing far. Infinite if only
+    the near ones have events; not a number if neither group has any, or one is empty."""
+    if not near or not far:
+        return float("nan")
+    n, f = rate(near), rate(far)
+    if f > 0:
+        return n / f
+    return float("inf") if n > 0 else float("nan")
+
+
+def pooled(groups):
+    """Near events over the events those crossings would have at their own class's
+    far rate: one ratio for all road classes, with road class held equal."""
+    seen = expected = 0.0
+    for near, far in groups:
+        if not near or not far:
+            continue
+        seen += sum(near)
+        expected += len(near) * rate(far)
+    if expected > 0:
+        return seen / expected
+    return float("inf") if seen > 0 else float("nan")
+
+
+def interval(stat, groups, boot, rng):
+    """95% bootstrap interval of stat(groups); groups is a list of (near, far) count lists."""
+    got = []
+    for _ in range(boot):
+        v = stat([(rng.choices(n, k=len(n)) if n else n, rng.choices(f, k=len(f)) if f else f) for n, f in groups])
+        got.append(v)
+    # A resample with no events far away gives an infinite ratio, and that belongs in
+    # the range. One with no events at all gives nothing; if that happens at all
+    # often the data are too thin for an interval.
+    if sum(math.isnan(v) for v in got) > boot // 20:
+        return float("nan"), float("nan")
+    got = [v for v in got if not math.isnan(v)]
+    got.sort()
+    return got[int(0.025 * (len(got) - 1))], got[int(math.ceil(0.975 * (len(got) - 1)))]
+
+
+def band_of(d):
+    for lo, hi, label in BANDS:
+        if hi == 0:
+            if d == 0:
+                return label
+        elif hi is None:
+            if d >= lo:
+                return label
+        elif lo <= d < hi and d > 0:
+            return label
+    return BANDS[-1][2]
+
+
+def main(argv):
+    opts = {"--near": 100.0, "--days": 3.0, "--from": 2013, "--boot": 1000}
+    args = argv[1:]
+    data = None
+    while args:
+        a = args.pop(0)
+        if a in opts:
+            if not args:
+                print(f"{a} needs a value", file=sys.stderr)
+                return 1
+            try:
+                opts[a] = float(args.pop(0)) if a in ("--near", "--days") else int(args.pop(0))
+            except ValueError:
+                print(f"{a} needs a number", file=sys.stderr)
+                return 1
+        elif data is None and not a.startswith("-"):
+            data = a
+        else:
+            print(__doc__, file=sys.stderr)
+            return 1
+    if not (math.isfinite(opts["--days"]) and opts["--days"] >= 0 and 0 < opts["--near"] < CAP and opts["--boot"] >= 100):
+        print(f"--days must be 0 or more, --near between 0 and {CAP:g} m, --boot at least 100", file=sys.stderr)
+        return 1
+    if data is None:
+        data = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "data")
+    try:
+        with open(os.path.join(data, "crossings.csv"), newline="", encoding="utf-8") as fh:
+            crossings = [r for r in csv.DictReader(fh) if int(r["names"]) >= 2 and r["road_class"] in ORDER]
+        with open(os.path.join(data, "places.csv"), newline="", encoding="utf-8") as fh:
+            places = {(r["street_a"], r["street_b"]): r for r in csv.DictReader(fh)}
+        reports = wildlife_at_intersections(os.path.join(data, "dead_animals.csv"), opts["--from"])
+        areas = Areas([[[xy(lat, lon) for lon, lat in ring] for ring in rings if all(in_city(*p) for p in ring)]
+                       for rings in read_shp(os.path.join(data, "raw", "ravine.zip"))])
+        per, lost = events_per_crossing(reports, places, opts["--days"], {c["id"] for c in crossings})
+    except (OSError, ValueError, KeyError, csv.Error, zipfile.BadZipFile) as e:
+        print(f"could not read the inputs: {e} (run tools/fetch, tools/extract and tools/places first)", file=sys.stderr)
+        return 1
+    if not crossings or not reports or not areas.polys:
+        print("nothing to compare: no crossings, no reports or no ravine areas", file=sys.stderr)
+        return 1
+
+    rows = []
+    for c in crossings:
+        d = areas.distance(*xy(float(c["lat"]), float(c["lon"])))
+        rows.append((c["id"], c["road_class"], d, per.get(c["id"], 0)))
+    out = os.path.join(data, "ravines.csv")
+    with open(out + ".part", "w", newline="", encoding="utf-8") as fh:
+        w = csv.writer(fh)
+        w.writerow(["id", "road_class", "ravine_m", "events"])
+        w.writerows((i, c, f"{d:.1f}", f"{n:g}") for i, c, d, n in rows)
+    os.replace(out + ".part", out)
+
+    years = sorted({t.year for _, t in reports})
+    near_m = opts["--near"]
+    total = sum(r[3] for r in rows)
+    print(f"{len(rows)} street intersections with two or more names; {total:g} events at them, {years[0]}-{years[-1]}")
+    print(f"not compared: {lost['several']} events at pairs that meet in several places, {lost['none']} at names "
+          f"the city's file lacks, {lost['elsewhere']} at crossings no street reaches or with one name"
+          + (f", {lost['no id']} at places without an id in the city's file" if lost["no id"] else ""))
+    n_near = sum(1 for r in rows if r[2] <= near_m)
+    print(f"\n'near' = inside a ravine area or within {near_m:g} m of one: {n_near} intersections ({n_near / len(rows):.0%})")
+
+    rng = random.Random(20261217)   # fixed, so the intervals come out the same every run
+    print(f"\n{'road class':15s} {'near':>6s} {'far':>6s}   events per intersection      near/far   95% interval")
+    print(f"{'':15s} {'':>6s} {'':>6s}   {'near':>8s} {'far':>8s}")
+    groups = []
+    for cls in ORDER:
+        near = [r[3] for r in rows if r[1] == cls and r[2] <= near_m]
+        far = [r[3] for r in rows if r[1] == cls and r[2] > near_m]
+        groups.append((near, far))
+        if not near or not far:
+            print(f"{cls:15s} {len(near):6d} {len(far):6d}   (nothing to compare)")
+            continue
+        lo, hi = interval(lambda g: ratio(*g[0]), [(near, far)], opts["--boot"], rng)
+        print(f"{cls:15s} {len(near):6d} {len(far):6d}   {rate(near):8.2f} {rate(far):8.2f}   {ratio(near, far):8.2f}   {lo:.2f} to {hi:.2f}")
+    all_near = [n for g in groups for n in g[0]]
+    all_far = [n for g in groups for n in g[1]]
+    print(f"{'all, as is':15s} {len(all_near):6d} {len(all_far):6d}   {rate(all_near):8.2f} {rate(all_far):8.2f}   {ratio(all_near, all_far):8.2f}")
+    lo, hi = interval(pooled, groups, opts["--boot"], rng)
+    print(f"\nwith road class held equal: {pooled(groups):.2f} times the events near a ravine ({lo:.2f} to {hi:.2f})")
+
+    print(f"\n{'distance to a ravine area':26s} {'intersections':>13s} {'events':>8s} {'per intersection':>17s}")
+    by = collections.defaultdict(list)
+    for r in rows:
+        by[band_of(r[2])].append(r[3])
+    for _, _, label in BANDS:
+        if by[label]:
+            print(f"{label:26s} {len(by[label]):13d} {sum(by[label]):8.0f} {rate(by[label]):17.2f}")
+    print("\nwrote", out)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

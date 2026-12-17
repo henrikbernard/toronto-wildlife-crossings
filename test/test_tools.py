@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Tests for the tools. Run: python3 -I test/test_tools.py"""
-import contextlib, csv, datetime, importlib.machinery, importlib.util, io, json, os, struct, sys, tempfile, unittest, zipfile
+import contextlib, csv, datetime, importlib.machinery, importlib.util, io, json, math, os, struct, sys, tempfile, unittest, zipfile
 
 sys.dont_write_bytecode = True  # loading tools/extract would otherwise leave tools/__pycache__
 
@@ -15,7 +15,7 @@ def load(name):
     return mod
 
 
-extract, hotspots, places, mapper, fetch = (load(n) for n in ("extract", "hotspots", "places", "map", "fetch"))
+extract, hotspots, places, mapper, fetch, ravines = (load(n) for n in ("extract", "hotspots", "places", "map", "fetch", "ravines"))
 HEAD = ",".join(extract.HEADER) + "\r\n"
 
 
@@ -227,10 +227,11 @@ class Places(unittest.TestCase):
             {"FROM_INTERSECTION_ID": "8", "TO_INTERSECTION_ID": "", "FEATURE_CODE_DESC": "Collector"},
             {"FROM_INTERSECTION_ID": "9", "TO_INTERSECTION_ID": "", "FEATURE_CODE_DESC": "Trail"},
         ])
-        self.idx, self.skipped = places.index([
+        self.idx, self.skipped, self.crossings = places.index([
             crossing("1", "Main St / O'Connor Dr", 43.70, -79.40),
             crossing("1", "Main St / O'Connor Dr", 43.70, -79.40),          # the same place, second level
-            crossing("2", "Main St / Creek Trl / Side Rd", 43.71, -79.40),
+            crossing("2", "Main St / Side Rd", 43.71, -79.40),               # one level lists two names,
+            crossing("2", "Main St / Creek Trl / Side Rd", 43.71, -79.40),   # another all three
             crossing("4", "Creek Trl / Park Trl", 43.72, -79.41),
             crossing("6", "Split Rd / Wide Ave", 43.7300, -79.4200),
             crossing("7", "Split Rd / Wide Ave", 43.7305, -79.4200),         # 56 m north: one divided road
@@ -242,25 +243,32 @@ class Places(unittest.TestCase):
                 {"type": "MultiPoint", "coordinates": [[-79.30, 43.70], [-79.30, 43.71]]})},   # two points in one row
             {"INTERSECTION_ID": "13", "INTERSECTION_DESC": "Dot St / Point Ave", "geometry": json.dumps(
                 {"type": "Point", "coordinates": [-79.31, 43.70]})},
+            crossing("4", "Same Spot Rd / Other Rd", 43.74, -79.43),         # a trail's id first,
+            crossing("6", "Same Spot Rd / Other Rd", 43.74, -79.43),         # then a street's, at the same point
         ], lines)
 
     def test_index(self):
         self.assertEqual(self.skipped, 2)
-        self.assertEqual(self.idx[("MAIN ST", "OCONNOR DR")], [(43.70, -79.40, True)])
+        self.assertEqual(self.idx[("MAIN ST", "OCONNOR DR")], [(43.70, -79.40, True, "1")])
+        self.assertEqual(self.crossings["1"], [43.70, -79.40, "major arterial", 2])
+        self.assertEqual(self.crossings["2"], [43.71, -79.40, "major arterial", 3])   # the biggest street wins
+        self.assertEqual((self.crossings["4"][2], self.crossings["6"][2], self.crossings["13"][2]), ("offroad", "local", "offroad"))
+        self.assertNotIn("10", self.crossings)
+        self.assertEqual(self.idx[("OTHER RD", "SAME SPOT RD")], [(43.74, -79.43, True, "6")])   # the street's id wins
         self.assertIn(("CREEK TRL", "SIDE RD"), self.idx)   # every pair of a three-way meeting
         self.assertNotIn(("LOST RD", "NOWHERE ST"), self.idx)
 
     def test_locate(self):
-        self.assertEqual(places.locate("O'CONNOR DR", "MAIN ST", self.idx), ["one", "road", "43.700000", "-79.400000", "0", ""])
+        self.assertEqual(places.locate("O'CONNOR DR", "MAIN ST", self.idx), ["one", "road", "43.700000", "-79.400000", "0", "", "1"])
         self.assertEqual(places.locate("CREEK TRL", "PARK TRL", self.idx)[:2], ["one", "offroad"])
         near = places.locate("SPLIT RD", "WIDE AVE", self.idx)
         self.assertEqual(near[:4], ["near", "road", "43.730250", "-79.420000"])
-        self.assertEqual(near[4], "56")
+        self.assertEqual((near[4], near[6]), ("56", "6 7"))   # equally far from the middle: by id
         far = places.locate("LONG RD", "WINDING RD", self.idx)
         self.assertEqual((far[0], far[2], far[3]), ("several", "", ""))
-        self.assertEqual(far[5], "43.600000 -79.500000 road;43.610000 -79.500000 offroad")
+        self.assertEqual(far[5:], ["43.600000 -79.500000 road;43.610000 -79.500000 offroad", "8 9"])
         self.assertAlmostEqual(int(far[4]), 1112, delta=3)
-        self.assertEqual(places.locate("MAIN ST", "NO SUCH ST", self.idx), ["none", "", "", "", "", ""])
+        self.assertEqual(places.locate("MAIN ST", "NO SUCH ST", self.idx), ["none", "", "", "", "", "", ""])
         self.assertEqual(places.locate("PAIR AVE", "TWIN ST", self.idx)[0], "several")   # both points of the row count
         self.assertEqual(places.locate("DOT ST", "POINT AVE", self.idx)[:3], ["one", "offroad", "43.700000"])
 
@@ -291,8 +299,10 @@ class Places(unittest.TestCase):
             self.assertEqual(code, 0)
             with open(os.path.join(d, "places.csv"), newline="") as fh:
                 got = list(csv.reader(fh))
-            self.assertEqual(got, [places.OUT, ["A AVE", "B ST", "one", "road", "43.700000", "-79.400000", "0", ""],
-                                   ["A AVE", "Z ST", "none", "", "", "", "", ""]])
+            self.assertEqual(got, [places.OUT, ["A AVE", "B ST", "one", "road", "43.700000", "-79.400000", "0", "", "1"],
+                                   ["A AVE", "Z ST", "none", "", "", "", "", "", ""]])
+            with open(os.path.join(d, "crossings.csv"), newline="") as fh:
+                self.assertEqual(list(csv.reader(fh)), [places.CROSSINGS, ["1", "43.700000", "-79.400000", "local", "2"]])
             self.assertRegex(out, r"one\s+1\s+2\s+66.7%")
             self.assertEqual(run(places, os.path.join(d, "missing"))[0], 1)
 
@@ -389,6 +399,115 @@ class Map(unittest.TestCase):
         self.assertEqual((s["several"]["events"], s["none"]["events"]), (2, 1))
         self.assertEqual(s["placed_offroad"], {"places": 1, "events": 1, "reports": 1})   # the ambiguous trail pair isn't "placed"
         self.assertEqual((s["first_year"], s["last_year"], s["last_report"]), (2013, 2015, "2015-06-01"))
+
+
+class Ravines(unittest.TestCase):
+    def setUp(self):
+        outer = [(0, 0), (1000, 0), (1000, 1000), (0, 1000)]
+        hole = [(400, 400), (600, 400), (600, 600), (400, 600)]
+        self.areas = ravines.Areas([[outer, hole], [[(3000, 0), (3100, 0), (3100, 100)]], [[(0, 0), (1, 1)]]])
+
+    def test_inside_and_distance(self):
+        a = self.areas
+        self.assertEqual(len(a.polys), 2)                                # the two-point "polygon" is dropped
+        self.assertEqual(a.distance(200, 200), 0.0)                      # inside
+        self.assertAlmostEqual(a.distance(500, 500), 100.0)              # in the hole: outside, 100 m from its edge
+        self.assertAlmostEqual(a.distance(1250, 500), 250.0)             # east of it
+        self.assertAlmostEqual(a.distance(1300, 1400), 500.0)            # exactly at the cap
+        self.assertAlmostEqual(a.distance(-30, -40), 50.0)               # off a corner
+        self.assertEqual(a.distance(2000, 2000), ravines.CAP)            # further than the cap
+        self.assertAlmostEqual(a.distance(1499, 500), 499.0)             # just inside the cap, several cells away
+        self.assertAlmostEqual(a.distance(3050, -20), 20.0)              # the small triangle
+        self.assertEqual(a.distance(-100000, 5), ravines.CAP)
+
+    def test_xy(self):
+        x, y = ravines.xy(ravines.LAT0 + 0.01, ravines.LON0 + 0.01)
+        self.assertAlmostEqual(y, 1112.0)
+        self.assertAlmostEqual(x, 1112.0 * ravines.KX)
+
+    def test_events_per_crossing(self):
+        t = lambda d: datetime.datetime(2020, 1, d, 9)
+        reports = [(("A", "B"), t(1)), (("A", "B"), t(2)), (("A", "B"), t(20)), (("C", "D"), t(1)), (("E", "F"), t(1)), (("G", "H"), t(1)),
+                   (("A", "Z"), t(21)),                                   # the same animal as on the 20th, named by another pair
+                   (("K", "L"), t(1)), (("M", "N"), t(1)), (("I", "J"), t(1))]
+        where = {("A", "B"): {"match": "one", "ids": "7"}, ("A", "Z"): {"match": "one", "ids": "7"},
+                 ("C", "D"): {"match": "near", "ids": "9 8"},
+                 ("E", "F"): {"match": "several", "ids": "1 2"}, ("G", "H"): {"match": "none", "ids": ""},
+                 ("I", "J"): {"match": "one", "ids": ""},
+                 ("K", "L"): {"match": "near", "ids": "50 8"},            # a trail's node beside a street's
+                 ("M", "N"): {"match": "one", "ids": "50"}}
+        per, lost = ravines.events_per_crossing(reports, where, 3, {"7", "8", "9"})
+        self.assertEqual(dict(per), {"7": 2.0, "8": 1.5, "9": 0.5})      # a divided road shares; the trail's node gets nothing
+        self.assertEqual(dict(lost), {"several": 1, "none": 1, "no id": 1, "elsewhere": 1})
+        with self.assertRaisesRegex(ValueError, "run tools/places again"):
+            ravines.events_per_crossing(reports + [(("X", "Y"), t(1))], where, 3, {"7"})
+
+    def test_ratios(self):
+        self.assertAlmostEqual(ravines.ratio([2, 4], [1, 1, 1, 1]), 3.0)
+        self.assertTrue(math.isnan(ravines.ratio([], [1])) and math.isnan(ravines.ratio([0], [0, 0])))
+        self.assertEqual(ravines.ratio([1], [0, 0]), math.inf)
+        # no events far away in a quarter of the resamples: the range must reach infinity
+        self.assertEqual(ravines.interval(lambda g: ravines.ratio(*g[0]), [([1, 1], [0, 1])], 400, ravines.random.Random(3))[1], math.inf)
+        self.assertTrue(math.isnan(ravines.interval(lambda g: ravines.ratio(*g[0]), [([0, 0, 1], [0, 0, 1])], 400, ravines.random.Random(3))[0]))
+        # two classes: near is twice far in each, though the classes differ tenfold
+        groups = [([20, 20], [10, 10, 10]), ([2], [1, 1, 1, 1]), ([5], [])]
+        self.assertAlmostEqual(ravines.pooled(groups), 2.0)
+        self.assertTrue(math.isnan(ravines.pooled([([], [1])])))
+        lo, hi = ravines.interval(ravines.pooled, groups, 200, ravines.random.Random(1))
+        self.assertEqual((lo, hi), (2.0, 2.0))                           # no spread inside the groups, none in the interval
+        lo, hi = ravines.interval(lambda g: ravines.ratio(*g[0]), [([0, 2, 4, 6] * 20, [1, 2, 3] * 30)], 300, ravines.random.Random(1))
+        self.assertTrue(lo < 1.5 < hi and hi - lo < 1.0)
+        self.assertEqual(ravines.interval(ravines.pooled, groups, 200, ravines.random.Random(5)),
+                         ravines.interval(ravines.pooled, groups, 200, ravines.random.Random(5)))
+
+    def test_bands(self):
+        got = [ravines.band_of(d) for d in (0, 0.5, 49.9, 50, 99.9, 100, 250, 499.9, 500)]
+        self.assertEqual(got, ["inside a ravine area", "within 50 m", "within 50 m", "50 to 100 m", "50 to 100 m",
+                               "100 to 250 m", "250 to 500 m", "250 to 500 m", "500 m or more"])
+
+    def test_end_to_end(self):
+        with tempfile.TemporaryDirectory() as d:
+            os.mkdir(os.path.join(d, "raw"))
+            sq = [(-79.50, 43.70), (-79.50, 43.71), (-79.49, 43.71), (-79.49, 43.70), (-79.50, 43.70)]
+            with zipfile.ZipFile(os.path.join(d, "raw", "ravine.zip"), "w") as z:
+                z.writestr("R.shp", shp_bytes([[sq]]))
+            with open(os.path.join(d, "crossings.csv"), "w", newline="") as fh:
+                w = csv.writer(fh)
+                w.writerow(places.CROSSINGS)
+                w.writerow(["1", "43.705", "-79.495", "local", "2"])        # inside
+                w.writerow(["2", "43.7105", "-79.495", "local", "2"])       # 56 m north of it
+                w.writerow(["3", "43.75", "-79.495", "local", "3"])         # far
+                w.writerow(["4", "43.76", "-79.495", "local", "2"])         # far, nothing reported
+                w.writerow(["5", "43.705", "-79.495", "offroad", "2"])      # not a street: left out
+                w.writerow(["6", "43.705", "-79.495", "local", "1"])        # one name: left out
+            with open(os.path.join(d, "places.csv"), "w", newline="") as fh:
+                w = csv.writer(fh)
+                w.writerow(places.OUT)
+                w.writerow(["A", "B", "one", "road", "43.705", "-79.495", "0", "", "1"])
+                w.writerow(["C", "D", "one", "road", "43.75", "-79.495", "0", "", "3"])
+                w.writerow(["E", "F", "one", "offroad", "43.705", "-79.495", "0", "", "5"])
+                w.writerow(["G", "H", "several", "road", "", "", "900", "x", "8 9"])
+            with open(os.path.join(d, "dead_animals.csv"), "w", newline="") as fh:
+                w = csv.writer(fh)
+                w.writerow(extract.OUT)
+                for day, a, b in ((1, "A", "B"), (10, "A", "B"), (20, "A", "B"), (1, "C", "D"), (1, "E", "F"), (1, "G", "H")):
+                    w.writerow([f"2020-01-{day:02d} 09:00:00", "wildlife", "Closed", "intersection", "", a, b, "W", "t"])
+            code, out, err = run(ravines, "--boot", "100", d)
+            self.assertEqual((code, err), (0, ""))
+            self.assertIn("4 street intersections with two or more names; 4 events at them, 2020-2020", out)
+            self.assertIn("not compared: 1 events at pairs that meet in several places, 0 at names the city's file lacks, 1 at crossings", out)
+            self.assertIn("2 intersections (50%)", out)
+            self.assertRegex(out, r"local\s+2\s+2\s+1\.50\s+0\.50\s+3\.00")
+            with open(os.path.join(d, "ravines.csv"), newline="") as fh:
+                self.assertEqual(list(csv.reader(fh))[1:], [["1", "local", "0.0", "3"], ["2", "local", "55.6", "0"],
+                                                            ["3", "local", "500.0", "1"], ["4", "local", "500.0", "0"]])
+            # a shapefile in some other coordinate system must not be taken for ravines (or fill the memory)
+            with zipfile.ZipFile(os.path.join(d, "raw", "ravine.zip"), "w") as z:
+                z.writestr("R.shp", shp_bytes([[[(0.0, 0.0), (0.0, 600000.0), (600000.0, 600000.0), (0.0, 0.0)]]]))
+            self.assertEqual(run(ravines, "--boot", "100", d)[0], 1)
+            for bad in (["--near", "0"], ["--near", "900"], ["--boot", "5"], ["--days", "nan"], ["--near"], ["--what"]):
+                self.assertEqual(run(ravines, *bad, d)[0], 1)
+            self.assertEqual(run(ravines, os.path.join(d, "missing"))[0], 1)
 
 
 class Fetch(unittest.TestCase):

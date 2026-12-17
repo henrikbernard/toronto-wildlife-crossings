@@ -5,7 +5,9 @@ Usage: python3 -I tools/places [data_dir]      (default: data)
 Reads  data/dead_animals.csv         every pair of streets a report names
        data/raw/intersections.csv    the city's intersection file (names and coordinates)
        data/raw/centreline.csv       the city's street file (what kind of line each is)
-Writes data/places.csv: street_a, street_b, match, kind, lat, lon, spread_m, candidates
+Writes data/places.csv: street_a, street_b, match, kind, lat, lon, spread_m, candidates, ids
+       data/crossings.csv: id, lat, lon, road_class, names   (every intersection in the
+                           city's file, reported or not: what tools/ravines compares against)
 
 A pair is looked up by its two street names. `match` says how that went:
   one      the two streets meet in exactly one place
@@ -14,17 +16,23 @@ A pair is looked up by its two street names. `match` says how that went:
            ...") and lat/lon stay empty, because the report doesn't say which one it was
   none     the names aren't in the intersection file (renamed streets, expressway
            ramps, old trail names)
+`ids` are the city's intersection ids of the candidates (nearest to lat/lon first).
+`road_class` is the biggest kind of street that reaches a crossing: expressway, major
+arterial, minor arterial, collector, local, lane, or offroad.
 `kind` is `road` if a street reaches the place (any of the candidates), `offroad` if
 only trails, walkways, rivers and lines the city files as "Other" do. An animal found
 where two park trails cross was not hit by a car.
 """
 import collections, csv, itertools, json, math, os, sys
 
-ROADS = {"Expressway", "Expressway Ramp", "Major Arterial", "Major Arterial Ramp", "Minor Arterial",
-         "Minor Arterial Ramp", "Collector", "Collector Ramp", "Local", "Laneway", "Access Road",
-         "Other Ramp", "Busway"}
+RANK = {"Expressway": 6, "Expressway Ramp": 6, "Major Arterial": 5, "Major Arterial Ramp": 5,
+        "Minor Arterial": 4, "Minor Arterial Ramp": 4, "Collector": 3, "Collector Ramp": 3, "Local": 2,
+        "Laneway": 1, "Access Road": 1, "Other Ramp": 1, "Busway": 1}
+CLASSES = {6: "expressway", 5: "major arterial", 4: "minor arterial", 3: "collector", 2: "local", 1: "lane", 0: "offroad"}
+ROADS = set(RANK)
 NEAR_M = 150
-OUT = ["street_a", "street_b", "match", "kind", "lat", "lon", "spread_m", "candidates"]
+OUT = ["street_a", "street_b", "match", "kind", "lat", "lon", "spread_m", "candidates", "ids"]
+CROSSINGS = ["id", "lat", "lon", "road_class", "names"]
 # Roughly the city, with room to spare: anything outside is a broken coordinate.
 LAT, LON = (43.4, 44.0), (-79.9, -78.9)
 
@@ -52,8 +60,10 @@ def touching(centreline_rows):
 
 
 def index(intersection_rows, lines):
-    """{(name, name): [(lat, lon, is_road), ...]} for every pair of names meeting at a point."""
+    """{(name, name): [(lat, lon, is_road, id), ...]} for every pair of names meeting at a
+    point, the number of rows skipped, and {id: [lat, lon, road_class, number of names]}."""
     out = collections.defaultdict(dict)
+    crossings = {}
     skipped = 0
     for r in intersection_rows:
         try:
@@ -67,26 +77,37 @@ def index(intersection_rows, lines):
             skipped += 1
             continue
         names = sorted({norm(x) for x in (r.get("INTERSECTION_DESC") or "").split(" / ")} - {""})
-        road = bool(lines.get(r.get("INTERSECTION_ID"), set()) & ROADS)
+        ident = r.get("INTERSECTION_ID") or ""
+        kinds = lines.get(ident, set())
+        road = bool(kinds & ROADS)
+        if ident and ident not in crossings:  # listed once per level: keep it once
+            crossings[ident] = [points[0][0], points[0][1], CLASSES[max((RANK.get(k, 0) for k in kinds), default=0)], len(names)]
+        elif ident:                           # with the most names any of its levels has
+            crossings[ident][3] = max(crossings[ident][3], len(names))
         for pair in itertools.combinations(names, 2):
-            for point in points:  # one place can be listed once per level: keep it once
-                out[pair][point] = out[pair].get(point, False) or road
-    return {pair: [(lat, lon, road) for (lat, lon), road in pts.items()] for pair, pts in out.items()}, skipped
+            for point in points:
+                was = out[pair].get(point)
+                # two ids at one spot: the place is a road if either is, and keeps a road's id
+                if was is None or (road and not was[0]):
+                    out[pair][point] = (road, ident)
+    pairs = {pair: [(lat, lon, road, ident) for (lat, lon), (road, ident) in pts.items()] for pair, pts in out.items()}
+    return pairs, skipped, crossings
 
 
 def locate(a, b, idx):
     """One output row (without the street names) for the pair a, b."""
     cands = idx.get(tuple(sorted((norm(a), norm(b)))), [])
     if not cands:
-        return ["none", "", "", "", "", ""]
+        return ["none", "", "", "", "", "", ""]
     kind = "road" if any(c[2] for c in cands) else "offroad"
     spread = max((metres(p, q) for p, q in itertools.combinations(cands, 2)), default=0.0)
     if len(cands) == 1 or spread < NEAR_M:
         lat = sum(c[0] for c in cands) / len(cands)
         lon = sum(c[1] for c in cands) / len(cands)
-        return ["one" if len(cands) == 1 else "near", kind, f"{lat:.6f}", f"{lon:.6f}", f"{spread:.0f}", ""]
+        ids = " ".join(c[3] for c in sorted(cands, key=lambda c: (metres(c, (lat, lon)), c[3])))
+        return ["one" if len(cands) == 1 else "near", kind, f"{lat:.6f}", f"{lon:.6f}", f"{spread:.0f}", "", ids]
     listed = ";".join(f"{c[0]:.6f} {c[1]:.6f} {'road' if c[2] else 'offroad'}" for c in sorted(cands))
-    return ["several", kind, "", "", f"{spread:.0f}", listed]
+    return ["several", kind, "", "", f"{spread:.0f}", listed, " ".join(c[3] for c in sorted(cands))]
 
 
 def main(argv):
@@ -97,7 +118,7 @@ def main(argv):
         with open(os.path.join(data, "raw", "centreline.csv"), newline="", encoding="utf-8-sig") as fh:
             lines = touching(csv.DictReader(fh))
         with open(os.path.join(data, "raw", "intersections.csv"), newline="", encoding="utf-8-sig") as fh:
-            idx, skipped = index(csv.DictReader(fh), lines)
+            idx, skipped, crossings = index(csv.DictReader(fh), lines)
         pairs = collections.Counter()
         with open(os.path.join(data, "dead_animals.csv"), newline="", encoding="utf-8") as fh:
             for r in csv.DictReader(fh):
@@ -126,12 +147,19 @@ def main(argv):
             how[row[0]] += 1
             reports[row[0]] += n
     os.replace(out + ".part", out)
+    all_out = os.path.join(data, "crossings.csv")
+    with open(all_out + ".part", "w", newline="", encoding="utf-8") as fh:
+        w = csv.writer(fh)
+        w.writerow(CROSSINGS)
+        for ident, (lat, lon, cls, n) in sorted(crossings.items()):
+            w.writerow([ident, f"{lat:.6f}", f"{lon:.6f}", cls, n])
+    os.replace(all_out + ".part", all_out)
     total = sum(reports.values()) or 1
     print(f"{len(idx)} pairs of names in the city's file ({skipped} rows without usable coordinates)")
     print("match     pairs  reports  share of reports")
     for m in ("one", "near", "several", "none"):
         print(f"{m:8s} {how[m]:6d} {reports[m]:8d}  {reports[m] / total:6.1%}")
-    print("wrote", out)
+    print("wrote", out, "and", all_out, f"({len(crossings)} crossings)")
     return 0
 
 
