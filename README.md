@@ -2,9 +2,35 @@
 
 Finding out where and when animals die on city roads, so that something can be done
 about it. The animals in question are the ones a city has most of: raccoons, skunks
-and squirrels.
+and squirrels. Nobody's budget covers them: they are too common for conservation and
+too small to damage a car.
 
 Started 2026-12-17. First step: look at data that already exists before building anything.
+
+## What we've found so far
+
+From Toronto's 311 requests to pick up dead wildlife, 2013 to 2026. Details, numbers
+and caveats are in [FINDINGS.md](FINDINGS.md).
+
+- **The same intersections come back year after year.** Split the years into two
+  halves that share no reports: 69 of the 100 busiest intersections of one half are
+  among the busiest of the other. Chance would give about 1.
+- **The size of the road matters most.** Intersections on major arterials are 17% of
+  all street intersections and have 55% of the events.
+- **A ravine nearby adds to it.** Within the same road class, intersections within
+  100 m of a ravine area have about 1.25 times the events of those further away. On
+  local streets a ravine makes no difference.
+- **Provisional:** events rise with the number of cars but not with the number of
+  pedestrians. Whether speed matters is still open.
+
+These are reports, not deaths: the data has no species and no cause of death.
+
+## About this project
+
+A small volunteer project: one person who wants fewer animals to die on the road, and
+Claude, an AI model made by Anthropic, which wrote the code and the analysis. Every
+change to the code is reviewed by two other AI models before it is kept. None of us is
+a road ecologist. If you are, or if you find a mistake, please open an issue.
 
 ## Data
 
@@ -50,6 +76,10 @@ git). To look at it: `python3 -m http.server -d map`, then open http://localhost
 It draws the city's own ravine areas, rivers and main roads as background, because a
 published page can't load map tiles from elsewhere.
 
-## Findings
+## Licence
 
-See [FINDINGS.md](FINDINGS.md).
+The code is under the MIT licence (see [LICENSE](LICENSE)).
+
+The data is not ours and is not in this repository: `tools/fetch` downloads it from
+the City of Toronto's open data site. Anything derived from it contains information
+licensed under the [Open Government Licence - Toronto](https://open.toronto.ca/open-data-licence/).
