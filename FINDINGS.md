@@ -86,12 +86,44 @@ see and report an animal. More events there doesn't have to mean more deaths per
 animal crossing. And the protection areas are a legal boundary, which takes in back
 gardens along the valleys as well as the valleys themselves.
 
+## 2026-12-17: traffic, a first look (not a tool yet, not reviewed)
+
+A quick join in a scratch script, written down so it isn't lost. Treat every number
+here as provisional until `tools/` has a tested version.
+
+The city publishes its latest traffic count per location ("Traffic Volumes -
+Multimodal Intersection Turning Movement Counts" and "Midblock Vehicle Speed, Volume
+and Classification Counts"). 6,145 of the 29,139 compared intersections have a count
+of vehicles and pedestrians; about 13,000 touch a street segment with a measured speed.
+
+- **Events follow the number of cars, inside every road class.** Major arterials with
+  a 14-hour count, in four equal groups by vehicles: 4.1, 5.7, 8.0 and 16.2 events each
+  (median 14,000 to 38,000 vehicles). The same direction on minor arterials,
+  collectors and local streets.
+- **They don't follow the number of pedestrians on arterials.** Same intersections,
+  grouped by pedestrians: 7.5, 9.8, 10.0, 6.7. Rank correlation with events: 0.45 for
+  vehicles, -0.05 for pedestrians. If reports mostly measured how many people walk
+  past, this would look different. (On local streets both rise together, and there
+  cars and pedestrians rise together too.)
+- **Speed: no clear answer yet.** On major arterials, events go from 3.3 where the 85th
+  percentile speed is about 38 km/h to 6.1-6.5 at 58-67 km/h. But faster arterials
+  also carry more cars (rank correlation 0.51), and in the other classes speed makes
+  little difference. Speed and volume need to be separated before saying anything.
+
+Why to be careful: the city counts where it has a reason to (signals, complaints), so
+these aren't a random sample. Each count is one day. The busiest pedestrian places are
+downtown, where there may simply be fewer animals. The speed is measured mid-block on
+a street touching the intersection, not at it.
+
+To do it properly: add the two files to `tools/fetch`, scale 8-hour and 14-hour
+counts to one measure, and model events on volume, speed, pedestrians and ravine
+distance together.
+
 Open questions:
 - Tell road deaths from other deaths (drop trail and park junctions; compare with the
   distemper outbreaks).
-- Traffic: the city publishes traffic counts at intersections and speeds on road
-  segments. Do events follow traffic volume, speed, or both? That would say whether
-  slower traffic could help.
+- Traffic, properly (see the first look above): do events follow volume, speed, or
+  both? That would say whether slower traffic could help.
 - Time: are the arterial events seasonal in the same way as the rest?
 - Day of week against garbage collection days.
 - The same records for other cities: ask them.
