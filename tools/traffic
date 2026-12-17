@@ -1,0 +1,285 @@
+#!/usr/bin/env python3
+"""Do dead-wildlife events follow the number of cars, their speed, or the number of people walking past?
+
+Usage: python3 -I tools/traffic [--boot N] [data_dir]      (defaults: 1000 resamples, data)
+Reads  data/ravines.csv              the compared street intersections and their events (tools/ravines)
+       data/raw/centreline.csv       which intersections each stretch of street runs between
+       data/raw/counts_midblock.csv  the city's latest count on a stretch of street: vehicles per
+                                     day and, where measured, speed
+       data/raw/counts_intersections.csv  its latest count at an intersection: vehicles and
+                                     pedestrians over 8 or 14 hours of one day
+Writes data/traffic.csv: id, road_class, events, ravine_m, day_volume, speed85, vehicles,
+                         pedestrians, count_kind
+
+Two things usually rise together (faster streets carry more cars), so each question is
+asked with the other thing held equal:
+  - the crossings of one road class are sorted by the thing to hold equal and cut into
+    equal-sized bands,
+  - inside each band they are split at the band's median of the thing in question,
+  - the upper halves are compared with the lower halves, band by band (lib.pooled).
+What "upper" and "lower" mean in real units is printed beside each ratio.
+
+A crossing's daily volume and speed are those of its main street: the busiest counted
+stretch of street ending at it that is of the crossing's own road class. (The city
+measures speed mostly on smaller streets. Without that rule a crossing on an arterial
+would often get the speed of its side street.) `speed85` is the speed 85% of vehicles
+stay under, in km/h; some counts have a volume but no speed.
+Crossings with the same value are never split between two bands or two halves, so the
+result doesn't depend on the order of the rows.
+
+Reasons for care, which no arithmetic here removes: the city counts where it has a
+reason to, so counted places aren't a random sample; a count is one day, or a few;
+events are 2013 on while most counts are recent; a band still has some spread inside it.
+"""
+import collections, csv, math, os, random, statistics, sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))  # -I leaves the script's folder off the path
+from lib import CLASSES, RANK, interval, pooled, rate  # noqa: E402
+
+ORDER = ["major arterial", "minor arterial", "collector", "local"]
+OUT = ["id", "road_class", "events", "ravine_m", "day_volume", "speed85", "vehicles", "pedestrians", "count_kind"]
+KINDS = ("14", "8R", "8S")   # the count types in the intersection file: 14 hours, two 8-hour schedules
+MIN_BAND = 20                # fewer crossings than this in a band: not split
+MIN_HALF = 0.25              # a "half" smaller than this share of its band is no comparison
+NEEDS = {"ravines.csv": ["id", "road_class", "ravine_m", "events"],
+         "centreline.csv": ["CENTRELINE_ID", "FROM_INTERSECTION_ID", "TO_INTERSECTION_ID", "FEATURE_CODE_DESC"],
+         "counts_midblock.csv": ["centreline_id", "avg_daily_vol", "avg_85th_percentile_speed"],
+         "counts_intersections.csv": ["centreline_type", "centreline_id", "count_duration", "total_vehicle",
+                                      "total_pedestrian", "latest_count_date"]}
+
+
+def table(path, **kw):
+    """Rows of a CSV as dicts, after checking it has the columns this tool reads."""
+    with open(path, newline="", **kw) as fh:
+        rd = csv.DictReader(fh)
+        missing = [c for c in NEEDS[os.path.basename(path)] if c not in (rd.fieldnames or [])]
+        if missing:
+            raise ValueError(f"{os.path.basename(path)} has no column {', '.join(missing)}")
+        return list(rd)
+
+
+def number(text):
+    """A finite float from a cell, or None for blanks and junk."""
+    try:
+        v = float(text)
+    except (TypeError, ValueError):
+        return None
+    return v if math.isfinite(v) else None
+
+
+def midblock(count_rows, segments, class_of):
+    """{intersection id: (day_volume, speed85 or None)} from the crossing's main street.
+
+    segments: {street segment id: (from id, to id, road class)}; class_of: {intersection
+    id: road class}. Only a stretch of the crossing's own class counts as its main street.
+    Among several, the busiest; at equal volume one with a speed, then the higher id,
+    so the answer doesn't depend on the order of the rows.
+    """
+    best = {}
+    for r in count_rows:
+        seg = r.get("centreline_id") or ""
+        ends = segments.get(seg)
+        vol = number(r.get("avg_daily_vol"))
+        if not ends or vol is None or vol <= 0:
+            continue
+        speed = number(r.get("avg_85th_percentile_speed"))
+        if speed is not None and not 5 <= speed <= 150:
+            speed = None                              # not a plausible street speed
+        rank = (vol, speed is not None, seg)
+        for ident in ends[:2]:
+            if ident and class_of.get(ident) == ends[2] and (ident not in best or rank > best[ident][0]):
+                best[ident] = (rank, vol, speed)
+    return {k: v[1:] for k, v in best.items()}
+
+
+def at_intersections(count_rows):
+    """{intersection id: (vehicles, pedestrians, count kind)} from its latest count. If
+    the latest is incomplete the intersection is left out: an older count isn't put in its place."""
+    latest = {}
+    for r in count_rows:
+        ident = r.get("centreline_id") or ""
+        if r.get("centreline_type") != "2" or not ident:   # 2 = an intersection, 1 = a stretch of street
+            continue
+        key = (r.get("latest_count_date") or "", r.get("count_duration") or "", r.get("total_vehicle") or "")
+        if ident not in latest or key > latest[ident][0]:
+            latest[ident] = (key, r)
+    out = {}
+    for ident, (_, r) in latest.items():
+        veh, ped, kind = number(r.get("total_vehicle")), number(r.get("total_pedestrian")), r.get("count_duration")
+        if kind in KINDS and veh is not None and ped is not None and veh > 0 and ped >= 0:
+            out[ident] = (veh, ped, kind)
+    return out
+
+
+def bands(rows, key, n):
+    """rows sorted by key and cut into n nearly equal runs (fewer if rows are few).
+    A cut never falls between two rows with the same key: it moves up to the next
+    change of value, so equal rows share a band whatever order they came in."""
+    rows = sorted(rows, key=key)
+    n = max(1, min(n, len(rows) // MIN_BAND))
+    cuts = [0]
+    for i in range(1, n):
+        at = max(i * len(rows) // n, cuts[-1])
+        while 0 < at < len(rows) and key(rows[at]) == key(rows[at - 1]):
+            at += 1
+        if cuts[-1] < at < len(rows):
+            cuts.append(at)
+    cuts.append(len(rows))
+    return [rows[a:b] for a, b in zip(cuts, cuts[1:])]
+
+
+def split(band, ask):
+    """(upper, lower) halves of a band by `ask`. The cut lies between two different
+    values, wherever that makes the halves most equal, so equal rows stay together.
+    None if every row has the same value or the smaller half would be under MIN_HALF."""
+    band = sorted(band, key=ask)
+    best = None
+    for i in range(1, len(band)):
+        if ask(band[i]) != ask(band[i - 1]) and (best is None or abs(2 * i - len(band)) < abs(2 * best - len(band))):
+            best = i
+    if best is None or min(best, len(band) - best) < MIN_HALF * len(band):
+        return None
+    return band[best:], band[:best]
+
+
+def halves(rows, hold, ask, n):
+    """Hold one thing equal and split on another.
+
+    Returns the list of (upper, lower) event lists, one pair per band of `hold`, and
+    the `ask` values of everything that landed in an upper and in a lower half.
+    A band that is too small or can't be split fairly is left out. If n bands were
+    asked for and the rows only fill one, nothing would be held equal: no groups.
+    """
+    groups, ups, downs = [], [], []
+    cut_bands = bands(rows, hold, n)
+    if n > 1 and len(cut_bands) < 2:
+        return groups, ups, downs
+    for band in cut_bands:
+        cut = split(band, ask) if len(band) >= MIN_BAND else None
+        if cut is None:
+            continue
+        up, down = cut
+        groups.append(([r["events"] for r in up], [r["events"] for r in down]))
+        ups += [ask(r) for r in up]
+        downs += [ask(r) for r in down]
+    return groups, ups, downs
+
+
+def show(label, rows_by_class, hold, ask, n, unit, boot, rng):
+    """Print one held-equal comparison per road class and all classes together."""
+    print(f"\n{label}")
+    print(f"{'road class':15s} {'n':>6s}  {'median ' + unit:>22s}   events each          ratio   95% interval")
+    print(f"{'':15s} {'':>6s}  {'lower':>10s} {'upper':>11s}   {'lower*':>6s} {'upper':>6s}")
+    everything = []
+    for cls, rows in rows_by_class:
+        groups, ups, downs = halves(rows, hold, ask, n)
+        if not groups:
+            print(f"{cls:15s} {len(rows):6d}  (too few to compare)")
+            continue
+        everything += groups
+        up = [e for g in groups for e in g[0]]
+        n_all = sum(len(a) + len(b) for a, b in groups)
+        # lower*: what the upper halves would have at their own bands' lower rates, so
+        # that the two columns differ by exactly the ratio beside them
+        matched = sum(len(a) * rate(b) for a, b in groups) / len(up)
+        lo, hi = interval(pooled, groups, boot, rng)
+        print(f"{cls:15s} {n_all:6d}  {statistics.median(downs):10.0f} {statistics.median(ups):11.0f}   "
+              f"{matched:6.2f} {rate(up):6.2f}   {pooled(groups):8.2f}   {lo:.2f} to {hi:.2f}")
+    if everything:
+        lo, hi = interval(pooled, everything, boot, rng)
+        print(f"{'all four':15s} {sum(len(a) + len(b) for a, b in everything):6d}  {'':22s}   {'':13s}   "
+              f"{pooled(everything):8.2f}   {lo:.2f} to {hi:.2f}")
+
+
+def quarters(label, rows_by_class, key, unit):
+    print(f"\n{label}")
+    for cls, rows in rows_by_class:
+        cut = bands(rows, key, 4)
+        if len(cut) < 4:
+            print(f"{cls:15s} (too few)")
+            continue
+        cells = "   ".join(f"{statistics.median(key(r) for r in b):7.0f} {unit}: {rate([r['events'] for r in b]):5.2f}" for b in cut)
+        print(f"{cls:15s} {cells}")
+
+
+def main(argv):
+    boot, data = 1000, None
+    args = argv[1:]
+    while args:
+        a = args.pop(0)
+        if a == "--boot":
+            try:
+                boot = int(args.pop(0))
+            except (IndexError, ValueError):
+                print("--boot needs a whole number", file=sys.stderr)
+                return 1
+        elif data is None and not a.startswith("-"):
+            data = a
+        else:
+            print(__doc__, file=sys.stderr)
+            return 1
+    if boot < 100:
+        print("--boot must be at least 100", file=sys.stderr)
+        return 1
+    if data is None:
+        data = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "data")
+    csv.field_size_limit(64 * 1024 * 1024)
+    try:
+        crossings = [{"id": r["id"], "cls": r["road_class"], "events": float(r["events"]), "ravine_m": r["ravine_m"]}
+                     for r in table(os.path.join(data, "ravines.csv"), encoding="utf-8")]
+        segments = {r["CENTRELINE_ID"]: (r["FROM_INTERSECTION_ID"], r["TO_INTERSECTION_ID"], CLASSES[RANK.get(r["FEATURE_CODE_DESC"], 0)])
+                    for r in table(os.path.join(data, "raw", "centreline.csv"), encoding="utf-8-sig")}
+        mid = midblock(table(os.path.join(data, "raw", "counts_midblock.csv"), encoding="utf-8-sig"), segments,
+                       {c["id"]: c["cls"] for c in crossings})
+        tmc = at_intersections(table(os.path.join(data, "raw", "counts_intersections.csv"), encoding="utf-8-sig"))
+    except (OSError, ValueError, KeyError, csv.Error) as e:
+        print(f"could not read the inputs: {e!r} (run tools/fetch, then the other tools up to tools/ravines)", file=sys.stderr)
+        return 1
+    if not crossings:
+        print("ravines.csv lists no intersections", file=sys.stderr)
+        return 1
+
+    for c in crossings:
+        c["day_volume"], c["speed85"] = mid.get(c["id"], (None, None))
+        c["vehicles"], c["pedestrians"], c["kind"] = tmc.get(c["id"], (None, None, None))
+    out = os.path.join(data, "traffic.csv")
+    blank = lambda v: "" if v is None else f"{v:g}"
+    with open(out + ".part", "w", newline="", encoding="utf-8") as fh:
+        w = csv.writer(fh)
+        w.writerow(OUT)
+        for c in crossings:
+            w.writerow([c["id"], c["cls"], f"{c['events']:g}", c["ravine_m"], blank(c["day_volume"]), blank(c["speed85"]),
+                        blank(c["vehicles"]), blank(c["pedestrians"]), c["kind"] or ""])
+    os.replace(out + ".part", out)
+
+    rng = random.Random(20261217)   # fixed, so the intervals come out the same every run
+    with_vol = [c for c in crossings if c["day_volume"] is not None]
+    with_speed = [c for c in with_vol if c["speed85"] is not None]
+    counted = [c for c in crossings if c["vehicles"] is not None]
+    print(f"{len(crossings)} compared intersections: {len(with_vol)} have a daily count on their main street "
+          f"({len(with_speed)} with a speed), {len(counted)} have their own count of vehicles and pedestrians")
+
+    by = lambda rows: [(cls, [r for r in rows if r["cls"] == cls]) for cls in ORDER]
+    quarters("Events each, by vehicles per day on the crossing's main street (four equal groups; median, then events)",
+             by(with_vol), lambda r: r["day_volume"], "a day")
+    show("FASTER, with daily volume held equal (10 bands of volume per road class)",
+         by(with_speed), lambda r: r["day_volume"], lambda r: r["speed85"], 10, "speed, km/h", boot, rng)
+    show("MORE CARS, with speed held equal (10 bands of speed per road class)",
+         by(with_speed), lambda r: r["speed85"], lambda r: r["day_volume"], 10, "vehicles a day", boot, rng)
+
+    # Counts at intersections cover 14 hours or two kinds of 8 hours; they aren't
+    # comparable with each other, so each kind is its own set of bands.
+    kinds = [(f"{cls}, {k}", [r for r in counted if r["cls"] == cls and r["kind"] == k]) for cls in ORDER for k in KINDS]
+    kinds = [(name, rows) for name, rows in kinds if len(rows) >= 2 * MIN_BAND]
+    show("MORE PEDESTRIANS, with vehicles held equal (5 bands of vehicles per road class and kind of count)",
+         kinds, lambda r: r["vehicles"], lambda r: r["pedestrians"], 5, "pedestrians", boot, rng)
+    show("MORE CARS, with pedestrians held equal (5 bands of pedestrians per road class and kind of count)",
+         kinds, lambda r: r["pedestrians"], lambda r: r["vehicles"], 5, "vehicles", boot, rng)
+    print("\n(lower*: events each in the lower halves, weighted band by band to match the upper halves)")
+    print("(kind of count: 14 = fourteen hours of one day; 8R and 8S = two eight-hour schedules)")
+    print("wrote", out)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

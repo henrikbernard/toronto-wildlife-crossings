@@ -29,7 +29,7 @@ ratio would wobble with a different draw of crossings. They don't say why it is 
 import collections, csv, math, os, random, sys, zipfile
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))  # -I leaves the script's folder off the path
-from lib import events, read_shp, wildlife_at_intersections  # noqa: E402
+from lib import events, interval, pooled, rate, ratio, read_shp, wildlife_at_intersections  # noqa: E402
 
 LAT0, LON0 = 43.58, -79.64
 M_DEG = 111_200
@@ -148,51 +148,6 @@ def events_per_crossing(reports, places, days, compared):
         else:
             lost[key[1]] += len(times)
     return per, lost
-
-
-def rate(counts):
-    return sum(counts) / len(counts) if counts else float("nan")
-
-
-def ratio(near, far):
-    """Events per crossing near, divided by events per crossing far. Infinite if only
-    the near ones have events; not a number if neither group has any, or one is empty."""
-    if not near or not far:
-        return float("nan")
-    n, f = rate(near), rate(far)
-    if f > 0:
-        return n / f
-    return float("inf") if n > 0 else float("nan")
-
-
-def pooled(groups):
-    """Near events over the events those crossings would have at their own class's
-    far rate: one ratio for all road classes, with road class held equal."""
-    seen = expected = 0.0
-    for near, far in groups:
-        if not near or not far:
-            continue
-        seen += sum(near)
-        expected += len(near) * rate(far)
-    if expected > 0:
-        return seen / expected
-    return float("inf") if seen > 0 else float("nan")
-
-
-def interval(stat, groups, boot, rng):
-    """95% bootstrap interval of stat(groups); groups is a list of (near, far) count lists."""
-    got = []
-    for _ in range(boot):
-        v = stat([(rng.choices(n, k=len(n)) if n else n, rng.choices(f, k=len(f)) if f else f) for n, f in groups])
-        got.append(v)
-    # A resample with no events far away gives an infinite ratio, and that belongs in
-    # the range. One with no events at all gives nothing; if that happens at all
-    # often the data are too thin for an interval.
-    if sum(math.isnan(v) for v in got) > boot // 20:
-        return float("nan"), float("nan")
-    got = [v for v in got if not math.isnan(v)]
-    got.sort()
-    return got[int(0.025 * (len(got) - 1))], got[int(math.ceil(0.975 * (len(got) - 1)))]
 
 
 def band_of(d):

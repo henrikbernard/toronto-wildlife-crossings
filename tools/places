@@ -25,10 +25,9 @@ where two park trails cross was not hit by a car.
 """
 import collections, csv, itertools, json, math, os, sys
 
-RANK = {"Expressway": 6, "Expressway Ramp": 6, "Major Arterial": 5, "Major Arterial Ramp": 5,
-        "Minor Arterial": 4, "Minor Arterial Ramp": 4, "Collector": 3, "Collector Ramp": 3, "Local": 2,
-        "Laneway": 1, "Access Road": 1, "Other Ramp": 1, "Busway": 1}
-CLASSES = {6: "expressway", 5: "major arterial", 4: "minor arterial", 3: "collector", 2: "local", 1: "lane", 0: "offroad"}
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))  # -I leaves the script's folder off the path
+from lib import CLASSES, RANK  # noqa: E402
+
 ROADS = set(RANK)
 NEAR_M = 150
 OUT = ["street_a", "street_b", "match", "kind", "lat", "lon", "spread_m", "candidates", "ids"]

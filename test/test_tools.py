@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Tests for the tools. Run: python3 -I test/test_tools.py"""
-import contextlib, csv, datetime, importlib.machinery, importlib.util, io, json, math, os, struct, sys, tempfile, unittest, zipfile
+import contextlib, csv, datetime, importlib.machinery, importlib.util, io, json, math, os, statistics, struct, sys, tempfile, unittest, zipfile
 
 sys.dont_write_bytecode = True  # loading tools/extract would otherwise leave tools/__pycache__
 
@@ -15,7 +15,8 @@ def load(name):
     return mod
 
 
-extract, hotspots, places, mapper, fetch, ravines = (load(n) for n in ("extract", "hotspots", "places", "map", "fetch", "ravines"))
+extract, hotspots, places, mapper, fetch, ravines, traffic = (
+    load(n) for n in ("extract", "hotspots", "places", "map", "fetch", "ravines", "traffic"))
 HEAD = ",".join(extract.HEADER) + "\r\n"
 
 
@@ -510,6 +511,135 @@ class Ravines(unittest.TestCase):
             self.assertEqual(run(ravines, os.path.join(d, "missing"))[0], 1)
 
 
+class Traffic(unittest.TestCase):
+    def test_number(self):
+        self.assertEqual([traffic.number(x) for x in ("12.5", "0", "", "None", None, "nan", "inf", "abc")],
+                         [12.5, 0.0, None, None, None, None, None, None])
+
+    def test_midblock_takes_the_main_street(self):
+        segments = {"s1": ("1", "2", "local"), "s2": ("2", "3", "collector"), "s3": ("3", "", "collector"),
+                    "s4": ("4", "5", "local"), "s5": ("6", "7", "local"), "s6": ("6", "7", "local"), "s7": ("6", "", "local")}
+        class_of = {"1": "local", "2": "collector", "3": "collector", "4": "local", "5": "local", "6": "local", "7": "local"}
+        rows = [
+            {"centreline_id": "s1", "avg_daily_vol": "1000", "avg_85th_percentile_speed": "45.5"},  # a side street at crossing 2
+            {"centreline_id": "s2", "avg_daily_vol": "9000", "avg_85th_percentile_speed": ""},      # its main street, no speed measured
+            {"centreline_id": "s3", "avg_daily_vol": "500", "avg_85th_percentile_speed": "999"},    # not a street speed
+            {"centreline_id": "s4", "avg_daily_vol": "", "avg_85th_percentile_speed": "40"},        # no volume: unusable
+            {"centreline_id": "zz", "avg_daily_vol": "100", "avg_85th_percentile_speed": "40"},     # unknown street
+            {"centreline_id": "s4", "avg_daily_vol": "-5", "avg_85th_percentile_speed": "40"},
+            {"centreline_id": "s5", "avg_daily_vol": "700", "avg_85th_percentile_speed": ""},       # equal volumes at 6 and 7:
+            {"centreline_id": "s6", "avg_daily_vol": "700", "avg_85th_percentile_speed": "38"},     # the one with a speed wins
+            {"centreline_id": "s7", "avg_daily_vol": "700", "avg_85th_percentile_speed": "41"},     # then the higher id
+        ]
+        want = {"1": (1000.0, 45.5), "2": (9000.0, None), "3": (9000.0, None), "6": (700.0, 41.0), "7": (700.0, 38.0)}
+        self.assertEqual(traffic.midblock(rows, segments, class_of), want)
+        self.assertEqual(traffic.midblock(rows[::-1], segments, class_of), want)   # whatever the order of the rows
+
+    def test_at_intersections_takes_the_latest_or_nothing(self):
+        row = lambda **kw: {"centreline_type": "2", "centreline_id": "7", "count_duration": "14", "total_vehicle": "100",
+                            "total_pedestrian": "10", "latest_count_date": "2024-01-01", **kw}
+        got = traffic.at_intersections([
+            row(), row(latest_count_date="2025-06-01", total_vehicle="300", count_duration="8R"), row(latest_count_date="2023-01-01", total_vehicle="5"),
+            row(centreline_id="8", centreline_type="1"),            # a stretch of street, not an intersection
+            row(centreline_id="9", count_duration="24"),            # a kind of count we don't know
+            row(centreline_id="10", total_pedestrian=""),           # incomplete
+            row(centreline_id="11", total_vehicle="0"),
+            row(centreline_id="12", total_pedestrian="0"),          # nobody walking is a real count
+            row(centreline_id="13"), row(centreline_id="13", latest_count_date="2025-01-01", total_pedestrian=""),   # the latest is incomplete
+        ])
+        self.assertEqual(got, {"7": (300.0, 10.0, "8R"), "12": (100.0, 0.0, "14")})
+
+    def test_bands(self):
+        rows = [{"v": i} for i in range(100)]
+        cut = traffic.bands(rows, lambda r: r["v"], 4)
+        self.assertEqual([len(b) for b in cut], [25, 25, 25, 25])
+        self.assertEqual((cut[0][0]["v"], cut[3][-1]["v"]), (0, 99))
+        self.assertEqual(len(traffic.bands(rows[:45], lambda r: r["v"], 10)), 2)   # 45 rows only fill two bands of 20
+        self.assertEqual(len(traffic.bands(rows[:5], lambda r: r["v"], 10)), 1)
+        # equal values never land in two bands, whatever order the rows come in
+        tied = [{"v": 1, "i": i} for i in range(30)] + [{"v": 2, "i": i} for i in range(30)] + [{"v": 3, "i": i} for i in range(20)]
+        for rows in (tied, tied[::-1], tied[1::2] + tied[::2]):
+            cut = traffic.bands(rows, lambda r: r["v"], 4)
+            self.assertEqual([sorted({r["v"] for r in b}) for b in cut], [[1], [2], [3]])
+        self.assertEqual(len(traffic.bands([{"v": 5}] * 100, lambda r: r["v"], 4)), 1)
+
+    def test_split(self):
+        ask = lambda r: r["a"]
+        band = [{"a": 0}] * 9 + [{"a": 1}] * 11
+        up, down = traffic.split(band, ask)
+        self.assertEqual((len(up), len(down)), (11, 9))                    # ties stay together; the fairest cut is taken
+        self.assertIsNone(traffic.split([{"a": 0}] * 19 + [{"a": 1}], ask))   # a "half" of one is no comparison
+        self.assertIsNone(traffic.split([{"a": 4}] * 20, ask))
+        up, down = traffic.split([{"a": v} for v in (5, 1, 4, 2, 3, 6)], ask)
+        self.assertEqual((sorted(ask(r) for r in up), sorted(ask(r) for r in down)), ([4, 5, 6], [1, 2, 3]))
+
+    def test_halves_hold_one_thing_equal(self):
+        # Events depend on volume only; speed rises with volume. Held equal, speed shows nothing.
+        rows = [{"vol": v, "speed": 30 + v + (i % 2), "events": float(v)} for v in range(1, 9) for i in range(40)]
+        groups, ups, downs = traffic.halves(rows, lambda r: r["vol"], lambda r: r["speed"], 8)
+        self.assertEqual(len(groups), 8)
+        self.assertAlmostEqual(traffic.pooled(groups), 1.0)
+        self.assertEqual((len(ups), len(downs)), (160, 160))
+        self.assertTrue(statistics.median(ups) > statistics.median(downs))
+        # not held equal (one band), the same data would say that faster means more events
+        naive, _, _ = traffic.halves(rows, lambda r: 0, lambda r: r["speed"], 1)
+        self.assertGreater(traffic.pooled(naive), 2.0)
+        # a band where everything has the same speed can't be split
+        flat = [{"vol": 1, "speed": 40, "events": 1.0} for _ in range(40)]
+        self.assertEqual(traffic.halves(flat, lambda r: r["vol"], lambda r: r["speed"], 2)[0], [])
+        self.assertEqual(traffic.halves(rows[:5], lambda r: r["vol"], lambda r: r["speed"], 2)[0], [])   # too few
+        # thirty rows fill only one band: asked to hold volume equal, that would hold nothing equal
+        self.assertEqual(traffic.halves(rows[:30], lambda r: r["vol"], lambda r: r["speed"], 10)[0], [])
+
+    def test_end_to_end(self):
+        with tempfile.TemporaryDirectory() as d:
+            os.mkdir(os.path.join(d, "raw"))
+            with open(os.path.join(d, "ravines.csv"), "w", newline="") as fh:
+                w = csv.writer(fh)
+                w.writerow(["id", "road_class", "ravine_m", "events"])
+                for i in range(1, 201):
+                    w.writerow([str(i), "local", "500.0", str(i % 5 + (2 if i > 100 else 0))])
+                w.writerow(["900", "collector", "12.5", "1.5"])
+            with open(os.path.join(d, "raw", "centreline.csv"), "w", newline="") as fh:
+                w = csv.writer(fh)
+                w.writerow(["CENTRELINE_ID", "FROM_INTERSECTION_ID", "TO_INTERSECTION_ID", "FEATURE_CODE_DESC", "geometry"])
+                for i in range(1, 201):
+                    w.writerow([f"s{i}", str(i), "", "Local", "{}"])
+                w.writerow(["s900", "900", "", "Local", "{}"])           # a side street at the collector crossing
+            with open(os.path.join(d, "raw", "counts_midblock.csv"), "w", newline="") as fh:
+                w = csv.writer(fh)
+                w.writerow(["centreline_id", "avg_daily_vol", "avg_85th_percentile_speed"])
+                for i in range(1, 201):
+                    w.writerow([f"s{i}", str(100 * i), str(30 + i % 7) if i != 3 else ""])
+                w.writerow(["s900", "400", "33"])
+            with open(os.path.join(d, "raw", "counts_intersections.csv"), "w", newline="") as fh:
+                w = csv.writer(fh)
+                w.writerow(["centreline_type", "centreline_id", "count_duration", "total_vehicle", "total_pedestrian", "latest_count_date"])
+                for i in range(1, 121):
+                    w.writerow(["2", str(i), "14", str(50 * i), str(i % 9), "2025-01-01"])
+            code, out, err = run(traffic, "--boot", "100", d)
+            self.assertEqual((code, err), (0, ""))
+            self.assertIn("201 compared intersections: 200 have a daily count on their main street (199 with a speed), 120 have their own count", out)
+            # four groups of 50 by volume; events average 2 in the lower hundred and 4 in the upper
+            self.assertRegex(out, r"local\s+2550 a day:\s+2\.00\s+7550 a day:\s+2\.00\s+12550 a day:\s+4\.00\s+17550 a day:\s+4\.00")
+            self.assertRegex(out, r"FASTER, with daily volume held equal[^\n]*\n[^\n]*\n[^\n]*\nmajor arterial\s+0\s+\(too few to compare\)")
+            self.assertRegex(out, r"local, 14\s+120\s")
+            with open(os.path.join(d, "traffic.csv"), newline="") as fh:
+                got = list(csv.reader(fh))
+            self.assertEqual(got[0], traffic.OUT)
+            self.assertEqual(got[1], ["1", "local", "1", "500.0", "100", "31", "50", "1", "14"])
+            self.assertEqual(got[3], ["3", "local", "3", "500.0", "300", "", "150", "3", "14"])
+            self.assertEqual(got[201], ["900", "collector", "1.5", "12.5", "", "", "", "", ""])   # its side street's count isn't its own
+            with open(os.path.join(d, "raw", "counts_intersections.csv"), "w", newline="") as fh:
+                fh.write("centreline_id,total_vehicle\n1,5\n")
+            code, _, err = run(traffic, "--boot", "100", d)
+            self.assertEqual(code, 1)
+            self.assertIn("counts_intersections.csv has no column centreline_type", err)
+            self.assertEqual(run(traffic, "--boot", "5", d)[0], 1)
+            self.assertEqual(run(traffic, "--boot")[0], 1)
+            self.assertEqual(run(traffic, os.path.join(d, "missing"))[0], 1)
+
+
 class Fetch(unittest.TestCase):
     def test_usable(self):
         with tempfile.TemporaryDirectory() as d:
@@ -525,17 +655,18 @@ class Fetch(unittest.TestCase):
             self.assertFalse(fetch.usable(p, "year"))
             with open(p, "w") as f:
                 f.write("<html>maintenance</html>")
-            self.assertFalse(any(fetch.usable(p, w) for w in ("year", "zip", "shp", "csv")))
+            self.assertFalse(any(fetch.usable(p, w) for w in ("year", "zip", "shp", "csv:geometry")))
             with open(p, "w") as f:
                 f.write("_id,NAME,geometry\n1,x,{}\n")
-            self.assertFalse(fetch.usable(p, "csv"))   # cut off after one row
+            self.assertFalse(fetch.usable(p, "csv:geometry"))   # cut off after one row
             with open(p, "w") as f:
                 f.write('"_id","NAME","geometry"\n' + '1,x,"{""a"": 1}"\n' * 1000)
-            self.assertTrue(fetch.usable(p, "csv"))
+            self.assertTrue(fetch.usable(p, "csv:geometry"))
             with open(p, "w") as f:
                 f.write("_id,NAME\n" + "1,x\n" * 1000)
-            self.assertFalse(fetch.usable(p, "csv"))   # no geometry column
-            self.assertFalse(fetch.usable(os.path.join(d, "missing"), "csv"))
+            self.assertFalse(fetch.usable(p, "csv:geometry"))   # no geometry column
+            self.assertTrue(fetch.usable(p, "csv:NAME"))
+            self.assertFalse(fetch.usable(os.path.join(d, "missing"), "csv:geometry"))
 
     def test_check_refuses_other_hosts(self):
         fetch.check("https://ckan0.cf.opendata.inter.prod-toronto.ca/x")

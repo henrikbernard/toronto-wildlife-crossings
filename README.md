@@ -20,8 +20,9 @@ and caveats are in [FINDINGS.md](FINDINGS.md).
 - **A ravine nearby adds to it.** Within the same road class, intersections within
   100 m of a ravine area have about 1.25 times the events of those further away. On
   local streets a ravine makes no difference.
-- **Provisional:** events rise with the number of cars but not with the number of
-  pedestrians. Whether speed matters is still open.
+- **Events follow the number of cars.** With speed held equal, the busier half of
+  intersections has about 1.5 times the events. Streets that are faster but equally
+  busy show no difference, and on arterials neither does the number of pedestrians.
 
 These are reports, not deaths: the data has no species and no cause of death.
 
@@ -66,7 +67,8 @@ current folder, which matters next to downloaded files.
 Run them in this order:
 
 - `python3 -I tools/fetch` downloads the yearly 311 files and the map background
-  (intersections, street centrelines, ravine areas) into `data/raw/` (about 145 MB; not in git).
+  (intersections, street centrelines, ravine areas) and the latest traffic counts into
+  `data/raw/` (about 150 MB; not in git).
 - `python3 -I tools/extract` writes all dead-animal requests into `data/dead_animals.csv`
   and warns if a request type was renamed again.
 - `python3 -I tools/hotspots` tests whether the same intersections come back year after year.
@@ -74,6 +76,8 @@ Run them in this order:
   and lists every intersection in the city with its road class (`data/crossings.csv`).
 - `python3 -I tools/ravines` compares events per intersection near and far from ravine
   areas, inside each road class.
+- `python3 -I tools/traffic` asks whether events follow the number of cars, their speed
+  or the number of pedestrians, each with the others held equal.
 - `python3 -I tools/map` builds the data files for the map page in `map/`.
 - `python3 -I test/test_tools.py` runs the tests.
 

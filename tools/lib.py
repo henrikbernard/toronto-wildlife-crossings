@@ -1,7 +1,13 @@
 """Shared by the tools: reading the extracted table and merging reports into events."""
-import collections, csv, datetime, struct, zipfile
+import collections, csv, datetime, math, struct, zipfile
 
 MAX_SHP = 256 * 1024 * 1024
+# The city's kinds of street, ranked: a crossing's road class is that of the biggest
+# street reaching it. Anything not listed (trails, rivers, "Other") is 0, offroad.
+RANK = {"Expressway": 6, "Expressway Ramp": 6, "Major Arterial": 5, "Major Arterial Ramp": 5,
+        "Minor Arterial": 4, "Minor Arterial Ramp": 4, "Collector": 3, "Collector Ramp": 3, "Local": 2,
+        "Laneway": 1, "Access Road": 1, "Other Ramp": 1, "Busway": 1}
+CLASSES = {6: "expressway", 5: "major arterial", 4: "minor arterial", 3: "collector", 2: "local", 1: "lane", 0: "offroad"}
 
 
 def events(rows, days):
@@ -78,3 +84,50 @@ def read_shp(zpath):
         with z.open(shp[0]) as f:
             data = f.read(MAX_SHP + 1)
     return shapefile_polygons(data)
+
+
+def rate(counts):
+    return sum(counts) / len(counts) if counts else float("nan")
+
+
+def ratio(near, far):
+    """Events per crossing in the first group, divided by events per crossing in the
+    second. Infinite if only the first has events; not a number if neither group has any, or one is empty."""
+    if not near or not far:
+        return float("nan")
+    n, f = rate(near), rate(far)
+    if f > 0:
+        return n / f
+    return float("inf") if n > 0 else float("nan")
+
+
+def pooled(groups):
+    """One ratio for many groups of (first, second) counts: the first groups' events
+    over the events they would have at their own group's second rate. Whatever
+    the groups were formed by (road class, traffic volume) is thereby held equal."""
+    seen = expected = 0.0
+    for near, far in groups:
+        if not near or not far:
+            continue
+        seen += sum(near)
+        expected += len(near) * rate(far)
+    if expected > 0:
+        return seen / expected
+    return float("inf") if seen > 0 else float("nan")
+
+
+def interval(stat, groups, boot, rng):
+    """95% bootstrap interval of stat(groups); groups is a list of (first, second) count
+    lists, each drawn again with replacement on its own."""
+    got = []
+    for _ in range(boot):
+        v = stat([(rng.choices(n, k=len(n)) if n else n, rng.choices(f, k=len(f)) if f else f) for n, f in groups])
+        got.append(v)
+    # A resample with no events far away gives an infinite ratio, and that belongs in
+    # the range. One with no events at all gives nothing; if that happens at all
+    # often the data are too thin for an interval.
+    if sum(math.isnan(v) for v in got) > boot // 20:
+        return float("nan"), float("nan")
+    got = [v for v in got if not math.isnan(v)]
+    got.sort()
+    return got[int(0.025 * (len(got) - 1))], got[int(math.ceil(0.975 * (len(got) - 1)))]
