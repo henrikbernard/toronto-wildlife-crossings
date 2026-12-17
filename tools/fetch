@@ -1,21 +1,30 @@
 #!/usr/bin/env python3
-"""Download Toronto's "311 Service Requests - Customer Initiated" files into data/raw/.
+"""Download the City of Toronto open data this project uses into data/raw/.
 
 Usage: python3 -I tools/fetch [--force]
-Asks the city's open data catalogue (CKAN) for the dataset's file list and downloads
-each yearly ZIP and the readme. A file already present is fetched again only if the
-catalogue says it changed after our copy was downloaded (the current year's file
-changes monthly), or with --force. A download replaces the copy we have only if
-it really is a ZIP with one CSV inside.
+Asks the city's open data catalogue (CKAN) for each dataset's file list.
+- "311 Service Requests - Customer Initiated": each yearly ZIP and the readme. A
+  file already present is fetched again only if the catalogue says it changed after
+  our copy was downloaded (the current year's file changes monthly), or with --force.
+- The background for the map (intersections, street centrelines, ravine areas):
+  fetched once. The city refreshes these daily, and a few new streets don't matter
+  here, so they are fetched again only with --force.
+A download replaces the copy we have only if it is the kind of file expected.
 The downloads are untrusted data: nothing here unpacks or runs them.
 """
-import datetime, json, os, re, sys, urllib.parse, urllib.request, zipfile
+import csv, datetime, itertools, json, os, re, sys, urllib.parse, urllib.request, zipfile
 
 CKAN = "https://ckan0.cf.opendata.inter.prod-toronto.ca"
 DATASET = "311-service-requests-customer-initiated"
 HOSTS = {"ckan0.cf.opendata.inter.prod-toronto.ca", "www.toronto.ca", "opendata.toronto.ca"}
 RAW = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "data", "raw")
 MAX = 500 * 1024 * 1024
+# (dataset, exact name of the file in the catalogue, name here, what it must be)
+BACKGROUND = [
+    ("intersection-file-city-of-toronto", "Centreline Intersection - 4326.csv", "intersections.csv", "csv"),
+    ("toronto-centreline-tcl", "Centreline - Version 2 - 4326.csv", "centreline.csv", "csv"),
+    ("ravine-natural-feature-protection-area", "ravine-natural-feature-protection-area-wgs84", "ravine.zip", "shp"),
+]
 
 
 def check(url):
@@ -57,14 +66,46 @@ def changed_since(res, path, year, this_year):
     return stamp.timestamp() > os.path.getmtime(path)
 
 
-def usable(path, yearly):
-    """A yearly file must be a ZIP with exactly one CSV; an xlsx is a ZIP too."""
+def usable(path, what):
+    """what: "year" (a ZIP with exactly one CSV), "zip" (any ZIP; an xlsx is one),
+    "shp" (a ZIP with one shapefile) or "csv" (a table with a geometry column and at
+    least a thousand rows: the city's files have tens of thousands, and a file cut
+    off after its header must not replace a good one)."""
+    if what == "csv":
+        csv.field_size_limit(64 * 1024 * 1024)  # one street's geometry is a long field
+        try:
+            with open(path, newline="", encoding="utf-8-sig", errors="replace") as f:
+                rows = csv.reader(f)
+                head = next(rows, [])
+                return "geometry" in head and sum(1 for _ in itertools.islice(rows, 1000)) == 1000
+        except (OSError, csv.Error):
+            return False
     try:
         with zipfile.ZipFile(path) as z:
-            names = z.namelist()
+            names = [n.lower() for n in z.namelist()]
     except (zipfile.BadZipFile, OSError):
         return False
-    return sum(n.lower().endswith(".csv") for n in names) == 1 if yearly else bool(names)
+    if what == "year":
+        return sum(n.endswith(".csv") for n in names) == 1
+    if what == "shp":
+        return sum(n.endswith(".shp") for n in names) == 1
+    return bool(names)
+
+
+def download(url, path, what):
+    """Fetch url to path, keeping the old copy unless the new one is usable."""
+    tmp = path + ".part"
+    try:
+        data = get(url, MAX)
+        with open(tmp, "wb") as f:
+            f.write(data)
+        if not usable(tmp, what):
+            raise ValueError("the download is not the kind of file expected (kept the old copy, if any)")
+        os.replace(tmp, path)
+    finally:
+        if os.path.exists(tmp):
+            os.remove(tmp)
+    return len(data)
 
 
 def main():
@@ -89,21 +130,29 @@ def main():
         if os.path.exists(path) and not force and not changed_since(res, path, year, this_year):
             print("have", name)
             continue
-        tmp = path + ".part"
         try:
-            data = get(res["url"], MAX)
-            with open(tmp, "wb") as f:
-                f.write(data)
-            if not usable(tmp, year is not None):
-                raise ValueError("the download is not the kind of file expected (kept the old copy, if any)")
+            size = download(res["url"], path, "year" if year is not None else "zip")
         except Exception as e:  # one bad file shouldn't stop the others
             print(f"FAILED {name}: {e}", file=sys.stderr)
             failed += 1
-            if os.path.exists(tmp):
-                os.remove(tmp)
             continue
-        os.replace(tmp, path)
-        print(f"got {name}: {len(data) / 1e6:.1f} MB")
+        print(f"got {name}: {size / 1e6:.1f} MB")
+    for dataset, wanted, name, what in BACKGROUND:
+        path = os.path.join(RAW, name)
+        if os.path.exists(path) and not force:
+            print("have", name)
+            continue
+        try:
+            listed = json.loads(get(f"{CKAN}/api/3/action/package_show?id={dataset}", 10**7))["result"]["resources"]
+            urls = [r["url"] for r in listed if r.get("name") == wanted]
+            if len(urls) != 1:
+                raise ValueError(f"the catalogue lists {len(urls)} files named {wanted!r}")
+            size = download(urls[0], path, what)
+        except Exception as e:
+            print(f"FAILED {name}: {e}", file=sys.stderr)
+            failed += 1
+            continue
+        print(f"got {name}: {size / 1e6:.1f} MB")
     return 1 if failed else 0
 
 

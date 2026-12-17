@@ -21,26 +21,10 @@ It prints
 A repeat shows that something about the place is stable. It does not show what:
 more animals, more traffic and more passers-by who report all look the same here.
 """
-import collections, csv, datetime, os, sys
+import collections, math, os, sys
 
-
-def events(rows, days):
-    """rows: (intersection, datetime) pairs. Returns {intersection: [event start times]}."""
-    by = collections.defaultdict(list)
-    for where, when in rows:
-        by[where].append(when)
-    gap = datetime.timedelta(days=days)
-    out = {}
-    for where, times in by.items():
-        times.sort()
-        kept = [times[0]]
-        last = times[0]
-        for t in times[1:]:
-            if t - last >= gap:
-                kept.append(t)
-            last = t  # a chain of reports stays one event
-        out[where] = kept
-    return out
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))  # -I leaves the script's folder off the path
+from lib import events, wildlife_at_intersections  # noqa: E402
 
 
 def ranks(values):
@@ -88,29 +72,25 @@ def main(argv):
             if not args:
                 print(f"{a} needs a value", file=sys.stderr)
                 return 1
-            opts[a] = float(args.pop(0)) if a == "--days" else int(args.pop(0))
+            try:
+                opts[a] = float(args.pop(0)) if a == "--days" else int(args.pop(0))
+            except ValueError:
+                print(f"{a} needs a number", file=sys.stderr)
+                return 1
         elif path is None and not a.startswith("-"):
             path = a
         else:
             print(__doc__, file=sys.stderr)
             return 1
-    if opts["--days"] < 0 or opts["--top"] < 1:
+    if not (math.isfinite(opts["--days"]) and opts["--days"] >= 0) or opts["--top"] < 1:
         print("--days must be 0 or more and --top at least 1", file=sys.stderr)
         return 1
     if path is None:
         path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "data", "dead_animals.csv")
 
-    rows = []
-    reports = collections.Counter()
-    with open(path, newline="", encoding="utf-8") as fh:
-        for r in csv.DictReader(fh):
-            if r["kind"] != "wildlife" or r["place"] != "intersection":
-                continue
-            when = datetime.datetime.strptime(r["created"], "%Y-%m-%d %H:%M:%S")
-            if when.year < opts["--from"] or (opts["--to"] is not None and when.year > opts["--to"]):
-                continue
-            rows.append((r["street_a"] + " / " + r["street_b"], when))
-            reports[when.year] += 1
+    rows = [(a + " / " + b, when)
+            for (a, b), when in wildlife_at_intersections(path, opts["--from"], opts["--to"])]
+    reports = collections.Counter(when.year for _, when in rows)
     if not rows:
         print("no wildlife reports at intersections in that range", file=sys.stderr)
         return 1

@@ -1,0 +1,636 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Dead wildlife reports in Toronto</title>
+<meta name="claude:search" content="An interactive map of Toronto showing where residents asked the city to pick up dead wildlife, by intersection, from 2013 on. Circles are sized by the number of events and drawn over the city's ravines, rivers and main roads; you can pan, zoom, filter by how busy a place is, and read the busiest places in a table. Also called a roadkill hotspot map or a 311 dead animal map.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&family=Source+Serif+4:opsz,wght@8..60,600&display=swap" rel="stylesheet">
+<style>
+/* Layout idea: a field notebook page. One column: what this is, the map with its
+   controls and legend, the same places as a table, then what the data can't say. */
+:root {
+  color-scheme: light;
+  --page: #f5f6f2;
+  --surface: #ffffff;
+  --ink: #1b1d1a;
+  --ink-2: #5f655d;
+  --line: #e2e5dd;
+  --line-strong: #c3c8bd;
+  --road: #257de0;      /* a road reaches the place */
+  --trail: #f47230;     /* only trails or park paths do */
+  --ravine: #cbdfc1;
+  --water: #a9bfcd;
+  --street: #cfd2cb;
+  --express: #b3b7ae;
+  --display: "Source Serif 4", Georgia, "Times New Roman", serif;
+  --body: "IBM Plex Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+    --page: #0d0f0d;
+    --surface: #181a18;
+    --ink: #ecefe9;
+    --ink-2: #9aa197;
+    --line: #2a2e29;
+    --line-strong: #454a43;
+    --road: #338ced;
+    --trail: #e76624;
+    --ravine: #263b22;
+    --water: #3c5567;
+    --street: #353934;
+    --express: #4b5049;
+  }
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --page: #0d0f0d;
+  --surface: #181a18;
+  --ink: #ecefe9;
+  --ink-2: #9aa197;
+  --line: #2a2e29;
+  --line-strong: #454a43;
+  --road: #338ced;
+  --trail: #e76624;
+  --ravine: #263b22;
+  --water: #3c5567;
+  --street: #353934;
+  --express: #4b5049;
+}
+* { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; }
+body {
+  margin: 0;
+  background: var(--page);
+  color: var(--ink);
+  font: 400 16px/1.55 var(--body);
+}
+main {
+  max-width: 1080px;
+  margin: 0 auto;
+  padding: 32px 20px 56px;
+  display: flex;
+  flex-direction: column;
+  gap: 28px;
+}
+h1, h2 { font-family: var(--display); font-weight: 600; text-wrap: balance; margin: 0; }
+h1 { font-size: clamp(1.7rem, 4vw, 2.3rem); line-height: 1.15; }
+h2 { font-size: 1.25rem; line-height: 1.25; }
+p { margin: 0; max-width: 66ch; }
+.lede { color: var(--ink-2); margin-top: 10px; }
+.lede strong { color: var(--ink); font-weight: 600; }
+header { display: flex; flex-direction: column; }
+section { display: flex; flex-direction: column; gap: 12px; }
+
+.controls { display: flex; flex-wrap: wrap; gap: 10px 20px; align-items: center; }
+fieldset { border: 0; padding: 0; margin: 0; display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+legend { float: left; padding: 0; margin-right: 8px; font-size: 0.875rem; color: var(--ink-2); }
+button {
+  font: 500 0.875rem/1 var(--body);
+  color: var(--ink);
+  background: var(--surface);
+  border: 1px solid var(--line-strong);
+  border-radius: 6px;
+  padding: 8px 11px;
+  cursor: pointer;
+}
+button:hover { border-color: var(--ink-2); }
+button[aria-pressed="true"] { background: var(--ink); color: var(--surface); border-color: var(--ink); }
+button:focus-visible, canvas:focus-visible, tbody tr:focus-visible { outline: 2px solid var(--road); outline-offset: 2px; }
+
+.map {
+  position: relative;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  overflow: hidden;
+}
+canvas { display: block; width: 100%; height: min(68vh, 640px); min-height: 340px; touch-action: none; cursor: grab; }
+canvas.dragging { cursor: grabbing; }
+.zoom { position: absolute; top: 10px; right: 10px; display: flex; flex-direction: column; gap: 4px; }
+.zoom button { width: 36px; height: 36px; padding: 0; font-size: 1.1rem; }
+.status { position: absolute; left: 12px; top: 10px; font-size: 0.875rem; color: var(--ink-2); }
+#tip {
+  position: absolute;
+  pointer-events: none;
+  max-width: 280px;
+  background: var(--surface);
+  color: var(--ink);
+  border: 1px solid var(--line-strong);
+  border-radius: 6px;
+  padding: 9px 11px;
+  font-size: 0.8125rem;
+  line-height: 1.4;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.14);
+}
+#tip[hidden] { display: none; }
+#tip .value { font-size: 1.0625rem; font-weight: 600; }
+#tip .name { color: var(--ink-2); }
+#tip .bars { display: flex; align-items: flex-end; gap: 2px; height: 30px; margin-top: 7px; }
+#tip .bars i { flex: 1; min-height: 1px; background: var(--ink-2); border-radius: 1px 1px 0 0; }
+#tip .axis { display: flex; justify-content: space-between; color: var(--ink-2); font-size: 0.6875rem; font-variant-numeric: tabular-nums; }
+#tip .note { color: var(--ink-2); margin-top: 6px; }
+
+.key { display: flex; flex-wrap: wrap; gap: 8px 22px; font-size: 0.875rem; color: var(--ink-2); align-items: center; }
+.key span { display: inline-flex; align-items: center; gap: 7px; }
+.dot { width: 12px; height: 12px; border-radius: 50%; display: inline-block; }
+.dot.road { background: var(--road); }
+.dot.trail { background: var(--trail); }
+.dot.ring { border: 2px solid var(--road); }
+.sw { width: 18px; height: 12px; border-radius: 2px; display: inline-block; }
+.sw.ravine { background: var(--ravine); border: 1px solid var(--line); }
+.sw.water { height: 0; border-top: 2px solid var(--water); border-radius: 0; }
+.sw.street { height: 0; border-top: 2px solid var(--express); border-radius: 0; }
+.sizes svg { display: block; }
+.sizes text { font: 11px var(--body); fill: var(--ink-2); }
+.sizes circle { fill: none; stroke: var(--ink-2); }
+.hint { font-size: 0.875rem; color: var(--ink-2); }
+
+.tablewrap { overflow-x: auto; background: var(--surface); border: 1px solid var(--line); border-radius: 8px; }
+table { border-collapse: collapse; width: 100%; font-size: 0.9375rem; }
+th, td { text-align: left; padding: 8px 12px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+th { font-weight: 500; color: var(--ink-2); font-size: 0.8125rem; }
+td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
+tbody tr:last-child td { border-bottom: 0; }
+tbody tr.onmap { cursor: pointer; }
+tbody tr.onmap:hover { background: var(--page); }
+td .dot { margin-right: 7px; vertical-align: -1px; }
+td.spark { width: 132px; }
+td.spark div { display: flex; align-items: flex-end; gap: 2px; height: 18px; width: 120px; }
+td.spark i { flex: 1; min-height: 1px; background: var(--ink-2); border-radius: 1px 1px 0 0; }
+
+.notes ul { margin: 0; padding-left: 1.15em; max-width: 68ch; display: flex; flex-direction: column; gap: 7px; }
+footer { font-size: 0.875rem; color: var(--ink-2); border-top: 1px solid var(--line); padding-top: 16px; }
+footer p { max-width: 80ch; }
+@media (max-width: 480px) { main { padding: 22px 16px 40px; } th, td { padding: 7px 9px; } }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>Where dead wildlife is reported in Toronto</h1>
+    <p class="lede" id="lede">Each circle is an intersection where residents asked the city to pick up a dead wild animal. The same places come back year after year, and many of the busiest are where a main road meets a ravine.</p>
+  </header>
+
+  <section aria-labelledby="h-map">
+    <h2 id="h-map">The map</h2>
+    <div class="controls">
+      <fieldset id="min">
+        <legend>Show places with</legend>
+        <button type="button" id="min-1" data-min="1" aria-pressed="false">any event</button>
+        <button type="button" id="min-5" data-min="5" aria-pressed="false">5 or more</button>
+        <button type="button" id="min-15" data-min="15" aria-pressed="true">15 or more</button>
+        <button type="button" id="min-30" data-min="30" aria-pressed="false">30 or more</button>
+      </fieldset>
+    </div>
+    <div class="map" id="mapbox">
+      <canvas id="map" tabindex="0" role="img" aria-label="Map of Toronto with a circle at each intersection where dead wildlife was reported. The table below lists the busiest places."></canvas>
+      <div class="status" id="status">Loading the map…</div>
+      <div class="zoom">
+        <button type="button" id="zoom-in" aria-label="Zoom in">+</button>
+        <button type="button" id="zoom-out" aria-label="Zoom out">−</button>
+        <button type="button" id="zoom-reset" aria-label="Show the whole city" title="Show the whole city">⌂</button>
+      </div>
+      <div id="tip" hidden></div>
+    </div>
+    <div class="key" aria-label="Legend">
+      <span><i class="dot road"></i>a road reaches the place</span>
+      <span><i class="dot trail"></i>no street reaches it (trails, park paths)</span>
+      <span><i class="dot ring"></i>one of several places with that name</span>
+      <span class="sizes" id="sizes"></span>
+      <span><i class="sw ravine"></i>ravine protection area</span>
+      <span><i class="sw water"></i>river, creek, shoreline</span>
+      <span><i class="sw street"></i>expressway, main road</span>
+    </div>
+    <p class="hint">Drag to move. Zoom with the buttons, a pinch, a double click, or Ctrl and the scroll wheel. Point at a circle for its numbers.</p>
+  </section>
+
+  <section aria-labelledby="h-table">
+    <h2 id="h-table">The busiest places</h2>
+    <p class="hint" id="tablehint">Select a row to find the place on the map.</p>
+    <div class="tablewrap">
+      <table>
+        <thead><tr><th>Intersection</th><th class="num">Events</th><th class="num">Reports</th><th id="th-years">By year</th><th>On the map</th></tr></thead>
+        <tbody id="rows"></tbody>
+      </table>
+    </div>
+  </section>
+
+  <section class="notes" aria-labelledby="h-notes">
+    <h2 id="h-notes">What this can and can't tell you</h2>
+    <ul>
+      <li><strong>These are reports, not deaths.</strong> A place where many people walk past gets more reports than a quiet one with the same number of animals.</li>
+      <li><strong>No species.</strong> The city records "wildlife". A raccoon, a skunk, a squirrel and a pigeon look the same here.</li>
+      <li><strong>No cause.</strong> An animal hit by a car and one that died of illness beside the road are the same kind of request.</li>
+      <li id="note-events"><strong>Events, not reports.</strong> Several people often report the same animal, so reports at one intersection less than 3 days apart count once.</li>
+      <li id="note-placed"><strong>Not every report is on the map.</strong></li>
+      <li><strong>Only a quarter of reports name an intersection.</strong> The rest give the first half of a postal code, which is too coarse to map, and are left out.</li>
+    </ul>
+  </section>
+
+  <footer>
+    <p id="source">Data: City of Toronto Open Data, "311 Service Requests - Customer Initiated", "Intersection File", "Toronto Centreline" and "Ravine &amp; Natural Feature Protection Area". Contains information licensed under the Open Government Licence – Toronto.</p>
+  </footer>
+</main>
+
+<script>
+"use strict";
+// Coordinates in basemap.json are whole numbers: 1/100000 degree east and north of the origin.
+const KX = Math.cos(43.7 * Math.PI / 180);   // an east unit is shorter than a north unit
+const canvas = document.getElementById("map");
+const ctx = canvas.getContext("2d");
+const tip = document.getElementById("tip");
+const mapbox = document.getElementById("mapbox");
+let base = null, places = [], summary = null, origin = [-79.64, 43.58];
+let shown = [];          // marks currently drawn: {p, x, y, r, ring, i, kind}
+let boostShown = 0;      // the zoom boost the size legend was last drawn for
+let minEvents = 15;
+let view = null, fit = null;   // {cx, cy, s}: centre in grid units, s = pixels per north unit
+let hover = null, pinned = null;
+let W = 0, H = 0;
+
+const gx = lon => (lon - origin[0]) * 1e5;
+const gy = lat => (lat - origin[1]) * 1e5;
+const sx = x => (x - view.cx) * KX * view.s + W / 2;
+const sy = y => H / 2 - (y - view.cy) * view.s;
+const css = name => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+const fmt = n => n.toLocaleString("en-CA");
+const kindOf = p => p.kind === "offroad" ? "trail" : "road";
+
+function el(tag, cls, text) {
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  if (text !== undefined) e.textContent = text;   // names come from city data: never as HTML
+  return e;
+}
+
+// Circles grow a little as you zoom in; the size legend is redrawn to match.
+const boost = () => Math.min(2.2, Math.max(1, Math.sqrt(view.s / fit.s)));
+const radius = (events, b) => Math.max(2.2, 1.55 * Math.sqrt(events)) * b;
+
+function resize() {
+  const r = canvas.getBoundingClientRect();
+  const dpr = window.devicePixelRatio || 1;
+  if (r.width < 2 || r.height < 2) return;       // hidden or collapsed: keep the last good view
+  W = r.width; H = r.height;
+  canvas.width = Math.round(W * dpr);
+  canvas.height = Math.round(H * dpr);
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  if (base) {
+    const keep = view && fit ? view.s / fit.s : 1;
+    fit = fitView();
+    view = view ? {cx: view.cx, cy: view.cy, s: fit.s * keep} : {...fit};
+    draw();
+  }
+}
+
+function fitView() {
+  let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+  for (const layer of ["shore", "arterial", "express"]) for (const l of base[layer] || []) {
+    for (let i = 0; i < l.length; i += 2) {
+      if (l[i] < x0) x0 = l[i]; if (l[i] > x1) x1 = l[i];
+      if (l[i + 1] < y0) y0 = l[i + 1]; if (l[i + 1] > y1) y1 = l[i + 1];
+    }
+  }
+  if (!isFinite(x0)) { x0 = 0; y0 = 0; x1 = 52000; y1 = 28000; }
+  const s = Math.min(W / ((x1 - x0) * KX), H / (y1 - y0)) * 0.97;
+  return {cx: (x0 + x1) / 2, cy: (y0 + y1) / 2, s};
+}
+
+function strokeLines(lines, color, width) {
+  if (!lines) return;
+  ctx.beginPath();
+  for (const l of lines) {
+    ctx.moveTo(sx(l[0]), sy(l[1]));
+    for (let i = 2; i < l.length; i += 2) ctx.lineTo(sx(l[i]), sy(l[i + 1]));
+  }
+  ctx.strokeStyle = color; ctx.lineWidth = width; ctx.lineJoin = "round"; ctx.lineCap = "round";
+  ctx.stroke();
+}
+
+function draw() {
+  if (!base || !view) return;
+  const surface = css("--surface");
+  ctx.clearRect(0, 0, W, H);
+  ctx.fillStyle = surface; ctx.fillRect(0, 0, W, H);
+
+  ctx.fillStyle = css("--ravine");
+  for (const poly of base.ravine || []) {
+    ctx.beginPath();
+    for (const ring of poly) {
+      ctx.moveTo(sx(ring[0]), sy(ring[1]));
+      for (let i = 2; i < ring.length; i += 2) ctx.lineTo(sx(ring[i]), sy(ring[i + 1]));
+      ctx.closePath();
+    }
+    ctx.fill("evenodd");
+  }
+  const zoomed = view.s / fit.s;
+  strokeLines(base.water, css("--water"), 1.2);
+  strokeLines(base.shore, css("--water"), 1.4);
+  strokeLines(base.arterial, css("--street"), zoomed > 2.5 ? 1.4 : 0.8);
+  strokeLines(base.express, css("--express"), zoomed > 2.5 ? 2.4 : 1.5);
+
+  // Marks: big ones first so small ones stay visible on top.
+  shown = [];
+  const colors = {road: css("--road"), trail: css("--trail")};
+  const b = boost();
+  if (b !== boostShown) { boostShown = b; sizeKey(b); }
+  for (const p of places) {
+    if (p.events < minEvents) break;            // places are sorted busiest first
+    const r = radius(p.events, b);
+    if (p.match === "several") {
+      p.candidates.forEach((c, i) => shown.push({p, x: sx(gx(c[1])), y: sy(gy(c[0])), r, ring: true, i, kind: c[2] ? "road" : "trail"}));
+    } else if (p.lat !== undefined) {
+      shown.push({p, x: sx(gx(p.lon)), y: sy(gy(p.lat)), r, ring: false, i: 0, kind: kindOf(p)});
+    }
+  }
+  for (const m of shown) {
+    if (m.x < -m.r || m.y < -m.r || m.x > W + m.r || m.y > H + m.r) continue;
+    ctx.beginPath(); ctx.arc(m.x, m.y, m.r, 0, 6.2832);
+    if (m.ring) {
+      ctx.lineWidth = 3.5; ctx.strokeStyle = surface; ctx.stroke();
+      ctx.lineWidth = 1.6; ctx.strokeStyle = colors[m.kind]; ctx.stroke();
+    } else {
+      ctx.globalAlpha = 0.82; ctx.fillStyle = colors[m.kind]; ctx.fill(); ctx.globalAlpha = 1;
+      ctx.lineWidth = m.r > 4 ? 1.5 : 0.8; ctx.strokeStyle = surface; ctx.stroke();
+    }
+  }
+  const lit = hover || pinned;
+  if (lit) for (const m of shown) if (m.p === lit.p) {
+    ctx.beginPath(); ctx.arc(m.x, m.y, m.r + 3, 0, 6.2832);
+    ctx.lineWidth = 2; ctx.strokeStyle = css("--ink"); ctx.stroke();
+  }
+  labels(surface);
+}
+
+// Name a few of the busiest places in view, skipping any that would overlap.
+function labels(surface) {
+  ctx.font = "500 12px " + css("--body");
+  ctx.textBaseline = "middle";
+  const taken = [];
+  let done = 0;
+  for (const m of shown) {
+    if (done >= 7 || m.p.events < 15) break;
+    if (m.ring || m.x < 0 || m.y < 12 || m.x > W || m.y > H - 12) continue;
+    const text = m.p.name, w = ctx.measureText(text).width;
+    let x = m.x + m.r + 5;
+    if (x + w > W - 50) x = m.x - m.r - 5 - w;
+    if (x < 4) continue;
+    const box = [x - 3, m.y - 9, x + w + 3, m.y + 9];
+    if (taken.some(t => box[0] < t[2] && box[2] > t[0] && box[1] < t[3] && box[3] > t[1])) continue;
+    taken.push(box); done++;
+    ctx.lineWidth = 3.5; ctx.strokeStyle = surface; ctx.lineJoin = "round"; ctx.strokeText(text, x, m.y);
+    ctx.fillStyle = css("--ink"); ctx.fillText(text, x, m.y);
+  }
+}
+
+// The mark under the pointer. Small circles are drawn on top of big ones, so among
+// the circles the pointer is inside, the smallest wins; outside all of them, the
+// one whose edge is closest, if it is within 12px.
+function nearest(px, py) {
+  let best = null, bestScore = Infinity;
+  for (const m of shown) {
+    const d = Math.hypot(m.x - px, m.y - py) - m.r;
+    if (d >= 12) continue;
+    const score = d <= 0 ? m.r - 1e6 : d;
+    if (score < bestScore) { bestScore = score; best = m; }
+  }
+  return best;
+}
+
+function bars(years, cls) {
+  const box = el("div", cls);
+  const top = Math.max(1, ...years);
+  for (const v of years) { const b = el("i"); b.style.height = Math.round(v / top * 100) + "%"; box.appendChild(b); }
+  return box;
+}
+
+function showTip(m) {
+  const p = m.p;
+  tip.textContent = "";
+  tip.appendChild(el("div", "value", fmt(p.events) + (p.events === 1 ? " event" : " events")));
+  tip.appendChild(el("div", "name", p.name));
+  tip.appendChild(el("div", "name", fmt(p.reports) + (p.reports === 1 ? " report, " : " reports, ") +
+    summary.first_year + " to " + summary.last_year + (p.kind === "offroad" ? ". No street reaches it: trails or park paths." : "")));
+  tip.appendChild(bars(p.years, "bars"));
+  const axis = el("div", "axis");
+  axis.appendChild(el("span", "", String(summary.first_year)));
+  axis.appendChild(el("span", "", "most in a year: " + Math.max(...p.years)));
+  axis.appendChild(el("span", "", String(summary.last_year)));
+  tip.appendChild(axis);
+  if (m.ring) tip.appendChild(el("div", "note", "These two streets meet in " + p.candidates.length +
+    " places, up to " + fmt(p.spread_m) + " m apart. The reports don't say which, so each is ringed."));
+  tip.hidden = false;
+  const tw = tip.offsetWidth, th = tip.offsetHeight;
+  let x = m.x + m.r + 12, y = m.y - th / 2;
+  if (x + tw > W - 6) x = m.x - m.r - 12 - tw;
+  x = Math.max(6, Math.min(W - tw - 6, x));
+  y = Math.max(6, Math.min(H - th - 6, y));
+  tip.style.left = x + "px"; tip.style.top = y + "px";
+}
+
+function zoomAt(px, py, factor) {
+  if (!view || !fit) return;                     // the data hasn't loaded yet
+  const s = Math.max(fit.s * 0.8, Math.min(fit.s * 60, view.s * factor));
+  const wx = view.cx + (px - W / 2) / (KX * view.s), wy = view.cy - (py - H / 2) / view.s;
+  view.s = s;
+  view.cx = wx - (px - W / 2) / (KX * s);
+  view.cy = wy + (py - H / 2) / s;
+  hover = null; tip.hidden = true;
+  draw();
+  if (pinned) repin();
+}
+
+function repin() {
+  const m = shown.find(k => k.p === pinned.p && k.i === pinned.i);
+  if (m && m.x > 0 && m.y > 0 && m.x < W && m.y < H) { pinned = m; showTip(m); } else { tip.hidden = true; }
+}
+
+function goTo(p) {
+  const at = p.match === "several" ? p.candidates[0] : [p.lat, p.lon];
+  view = {cx: gx(at[1]), cy: gy(at[0]), s: Math.max(view.s, fit.s * 5)};
+  if (p.events < minEvents) setMin(1);
+  draw();
+  pinned = shown.find(k => k.p === p) || null;
+  if (pinned) showTip(pinned);
+  draw();
+  mapbox.scrollIntoView({block: "nearest", behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth"});
+}
+
+function setMin(n) {
+  minEvents = n;
+  for (const b of document.querySelectorAll("#min button")) b.setAttribute("aria-pressed", String(+b.dataset.min === n));
+  hover = pinned = null; tip.hidden = true;
+  draw();
+}
+
+// Pointer handling: one finger or the mouse drags, two fingers pinch.
+const pointers = new Map();
+let dragged = false, pinch = 0, pressed = {x: 0, y: 0};
+canvas.addEventListener("pointerdown", e => {
+  canvas.setPointerCapture(e.pointerId);
+  pointers.set(e.pointerId, {x: e.offsetX, y: e.offsetY});
+  dragged = false; pressed = {x: e.offsetX, y: e.offsetY};
+  if (pointers.size === 2) { const [a, b] = [...pointers.values()]; pinch = Math.hypot(a.x - b.x, a.y - b.y); }
+});
+canvas.addEventListener("pointermove", e => {
+  if (!view) return;
+  const prev = pointers.get(e.pointerId);
+  if (!prev) {
+    const m = nearest(e.offsetX, e.offsetY);
+    const same = m && hover && m.p === hover.p && m.x === hover.x && m.y === hover.y;
+    if (!same && (m || hover)) { hover = m; draw(); }
+    if (m) showTip(m); else if (pinned) repin(); else tip.hidden = true;
+    return;
+  }
+  const now = {x: e.offsetX, y: e.offsetY};
+  if (pointers.size === 1) {
+    const dx = now.x - prev.x, dy = now.y - prev.y;
+    // A press that has moved less than 4px in all is still a click, however slowly it moved.
+    if (!dragged && Math.hypot(now.x - pressed.x, now.y - pressed.y) >= 4) { dragged = true; canvas.classList.add("dragging"); }
+    if (dragged && (dx || dy)) {
+      view.cx -= dx / (KX * view.s); view.cy += dy / view.s;
+      hover = null; tip.hidden = true;
+      draw();
+      pointers.set(e.pointerId, now);
+    }
+  } else if (pointers.size === 2) {
+    pointers.set(e.pointerId, now);
+    const [a, b] = [...pointers.values()];
+    const d = Math.hypot(a.x - b.x, a.y - b.y);
+    if (pinch > 0 && d > 0) zoomAt((a.x + b.x) / 2, (a.y + b.y) / 2, d / pinch);
+    pinch = d; dragged = true;
+  }
+});
+function release(e) {
+  const had = pointers.delete(e.pointerId);
+  canvas.classList.remove("dragging");
+  if (had && !dragged && e.type === "pointerup") {   // a tap or click pins the nearest place
+    const m = nearest(e.offsetX, e.offsetY);
+    pinned = m; hover = null;
+    if (m) showTip(m); else tip.hidden = true;
+    draw();
+  }
+  if (pointers.size < 2) pinch = 0;
+}
+canvas.addEventListener("pointerup", release);
+canvas.addEventListener("pointercancel", release);
+canvas.addEventListener("pointerleave", () => { if (!pointers.size) { hover = null; if (pinned) repin(); else tip.hidden = true; draw(); } });
+canvas.addEventListener("dblclick", e => zoomAt(e.offsetX, e.offsetY, 2));
+canvas.addEventListener("wheel", e => {
+  if (!e.ctrlKey && !e.metaKey) return;          // plain scrolling still scrolls the page
+  e.preventDefault();
+  zoomAt(e.offsetX, e.offsetY, Math.exp(-e.deltaY * 0.0035));
+}, {passive: false});
+canvas.addEventListener("keydown", e => {
+  if (!view) return;
+  const step = 60;
+  const moves = {ArrowLeft: [-step, 0], ArrowRight: [step, 0], ArrowUp: [0, -step], ArrowDown: [0, step]};
+  if (moves[e.key]) {
+    view.cx += moves[e.key][0] / (KX * view.s); view.cy -= moves[e.key][1] / view.s;
+    e.preventDefault(); draw(); if (pinned) repin();
+  } else if (e.key === "+" || e.key === "=") { zoomAt(W / 2, H / 2, 1.5); }
+  else if (e.key === "-") { zoomAt(W / 2, H / 2, 1 / 1.5); }
+  else if (e.key === "Escape") { pinned = null; tip.hidden = true; draw(); }
+});
+document.getElementById("zoom-in").addEventListener("click", () => view && zoomAt(W / 2, H / 2, 1.6));
+document.getElementById("zoom-out").addEventListener("click", () => view && zoomAt(W / 2, H / 2, 1 / 1.6));
+document.getElementById("zoom-reset").addEventListener("click", () => { if (fit) { view = {...fit}; pinned = null; tip.hidden = true; draw(); } });
+document.getElementById("min").addEventListener("click", e => { const b = e.target.closest("button"); if (b) setMin(+b.dataset.min); });
+
+function table() {
+  const body = document.getElementById("rows");
+  body.textContent = "";
+  const state = {one: "yes", near: "yes", several: "one of several places", none: "couldn't be placed"};
+  for (const p of places.slice(0, 40)) {
+    const tr = el("tr");
+    const name = el("td");
+    const dot = el("i", "dot " + (p.match === "none" ? "" : p.match === "several" ? "ring" : kindOf(p)));
+    if (p.match === "several" && p.kind === "offroad") dot.style.borderColor = "var(--trail)";
+    name.appendChild(dot);
+    name.appendChild(document.createTextNode(p.name));
+    tr.appendChild(name);
+    tr.appendChild(el("td", "num", fmt(p.events)));
+    tr.appendChild(el("td", "num", fmt(p.reports)));
+    const spark = el("td", "spark");
+    spark.appendChild(bars(p.years, ""));
+    spark.title = p.years.map((v, i) => (summary.first_year + i) + ": " + v).join(", ");
+    tr.appendChild(spark);
+    tr.appendChild(el("td", "", state[p.match] + (p.kind === "offroad" ? ", no street" : "")));
+    if (p.match !== "none") {
+      tr.className = "onmap"; tr.tabIndex = 0;
+      tr.addEventListener("click", () => goTo(p));
+      tr.addEventListener("keydown", e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); goTo(p); } });
+    }
+    body.appendChild(tr);
+  }
+}
+
+function sizeKey(b) {
+  // Redrawn whenever the zoom changes the circles' size, so it always matches the map.
+  const box = document.getElementById("sizes");
+  box.textContent = "";
+  const ns = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(ns, "svg");
+  const vals = [5, 25, 100];
+  const rs = vals.map(v => radius(v, b));
+  let x = 2; const h = rs[2] * 2 + 4;
+  for (let i = 0; i < vals.length; i++) {
+    const c = document.createElementNS(ns, "circle");
+    c.setAttribute("cx", x + rs[i]); c.setAttribute("cy", h - 2 - rs[i]); c.setAttribute("r", rs[i]);
+    svg.appendChild(c);
+    const t = document.createElementNS(ns, "text");
+    t.setAttribute("x", x + rs[i] * 2 + 4); t.setAttribute("y", h - 3);
+    t.textContent = vals[i] + (i === vals.length - 1 ? " events" : "");
+    svg.appendChild(t);
+    x += rs[i] * 2 + (i === vals.length - 1 ? 66 : 30);
+  }
+  svg.setAttribute("width", x); svg.setAttribute("height", h);
+  svg.setAttribute("role", "img"); svg.setAttribute("aria-label", "Circle size shows the number of events: 5, 25 and 100");
+  box.appendChild(svg);
+}
+
+function words() {
+  const s = summary, pct = (a, b) => Math.round(a / b * 100) + "%";
+  document.getElementById("lede").textContent = "";
+  const lede = document.getElementById("lede");
+  lede.appendChild(document.createTextNode("Each circle is an intersection where residents asked the city to pick up a dead wild animal: "));
+  lede.appendChild(el("strong", "", fmt(s.all.events) + " events at " + fmt(s.all.places) + " intersections"));
+  const until = new Date(s.last_report + "T12:00:00").toLocaleDateString("en-CA", {month: "long", year: "numeric"});
+  lede.appendChild(document.createTextNode(", from " + s.first_year + " to " + until +
+    ". The same places come back year after year, and many of the busiest are where a main road meets a ravine."));
+  document.getElementById("th-years").textContent = "By year, " + s.first_year + " to " + s.last_year;
+  const ev = document.getElementById("note-events");
+  ev.lastChild.textContent = " Several people often report the same animal, so reports at one intersection less than " +
+    s.merge_days + " days apart count once. That turns " + fmt(s.all.reports) + " reports into " + fmt(s.all.events) + " events.";
+  document.getElementById("note-placed").appendChild(document.createTextNode(" " + pct(s.placed.events, s.all.events) +
+    " of events are placed. " + fmt(s.several.places) + " intersections (" + pct(s.several.events, s.all.events) +
+    " of events) name two streets that meet in more than one place; they are drawn as rings at each. " +
+    fmt(s.none.places) + " (" + pct(s.none.events, s.all.events) +
+    ") use names the city's intersection file doesn't have, mostly expressway ramps and renamed trails; they are not on the map, and the busiest of them are in the table."));
+  document.getElementById("source").appendChild(document.createTextNode(" Reports up to " + s.last_report + "; built " + s.built + "."));
+}
+
+async function load() {
+  try {
+    const get = async f => { const r = await fetch(f); if (!r.ok) throw new Error(f + ": " + r.status); return r.json(); };
+    [base, places, summary] = await Promise.all([get("basemap.json"), get("hotspots.json"), get("summary.json")]);
+    origin = base.origin || origin;
+    document.getElementById("status").hidden = true;
+    words(); table();
+    resize();
+  } catch (err) {
+    document.getElementById("status").textContent = "The map data didn't load (" + err.message + "). Reload the page to try again.";
+  }
+}
+
+new ResizeObserver(resize).observe(canvas);
+matchMedia("(prefers-color-scheme: dark)").addEventListener("change", draw);
+new MutationObserver(draw).observe(document.documentElement, {attributes: true, attributeFilter: ["data-theme"]});
+if (document.fonts && document.fonts.ready) document.fonts.ready.then(draw);
+load();
+</script>
+</body>
+</html>

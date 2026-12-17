@@ -1,0 +1,267 @@
+#!/usr/bin/env python3
+"""Build the data files for the map page in map/.
+
+Usage: python3 -I tools/map [--days N] [--from YEAR] [data_dir] [map_dir]
+       (defaults: 3 days, 2013, data, map)
+Reads  data/dead_animals.csv, data/places.csv (from tools/places),
+       data/raw/ravine.zip (the city's ravine protection areas, a shapefile),
+       data/raw/centreline.csv (shoreline, rivers, expressways, main roads)
+Writes map/hotspots.json  one record per reported intersection, busiest first
+       map/basemap.json   the background, simplified to keep it small
+       map/summary.json   the totals the page quotes
+
+map/index.html is the page itself, written by hand. It loads these three files, so
+open it through a web server:  python3 -m http.server -d map   then http://localhost:8000
+Coordinates in basemap.json are whole numbers: 1/100000 of a degree east and north of
+LON0, LAT0 (about 0.8 m and 1.1 m).
+"""
+import collections, csv, datetime, json, math, os, struct, sys, zipfile
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))  # -I leaves the script's folder off the path
+from lib import events, wildlife_at_intersections  # noqa: E402
+
+LON0, LAT0 = -79.64, 43.58
+M_LAT = 1.112                                  # metres per unit north
+M_LON = 1.112 * math.cos(math.radians(43.7))   # metres per unit east
+LAYERS = {"Expressway": "express", "Major Arterial": "arterial", "River": "water",
+          "Creek/Tributary": "water", "Major Shoreline": "shore", "Minor Shoreline (Land locked)": "shore"}
+MAX_SHP = 256 * 1024 * 1024
+# Roughly the city, with room to spare: a shape with a point outside is left out.
+LAT, LON = (43.4, 44.0), (-79.9, -78.9)
+
+
+def inside(lon, lat):
+    return LON[0] < lon < LON[1] and LAT[0] < lat < LAT[1]
+
+
+def grid(lon, lat):
+    return round((lon - LON0) * 1e5), round((lat - LAT0) * 1e5)
+
+
+def simplify(points, tol):
+    """Douglas-Peucker on grid points; tol in metres. Keeps both ends."""
+    if len(points) < 3:
+        return list(points)
+    keep = [False] * len(points)
+    keep[0] = keep[-1] = True
+    stack = [(0, len(points) - 1)]
+    while stack:
+        i, j = stack.pop()
+        ax, ay = points[i][0] * M_LON, points[i][1] * M_LAT
+        bx, by = points[j][0] * M_LON, points[j][1] * M_LAT
+        dx, dy = bx - ax, by - ay
+        sq = dx * dx + dy * dy
+        worst, at = 0.0, -1
+        for k in range(i + 1, j):
+            px, py = points[k][0] * M_LON - ax, points[k][1] * M_LAT - ay
+            # distance to the chord itself, not to the endless line through it; if the
+            # chord has no length (a closed ring), to its one end
+            t = max(0.0, min(1.0, (px * dx + py * dy) / sq)) if sq else 0.0
+            d = math.hypot(px - t * dx, py - t * dy)
+            if d > worst:
+                worst, at = d, k
+        if worst > tol:
+            keep[at] = True
+            stack.append((i, at))
+            stack.append((at, j))
+    return [p for p, k in zip(points, keep) if k]
+
+
+def area_m2(ring):
+    s = 0.0
+    for (x1, y1), (x2, y2) in zip(ring, ring[1:] + ring[:1]):
+        s += x1 * y2 - x2 * y1
+    return abs(s) / 2 * M_LON * M_LAT
+
+
+def shapefile_polygons(data):
+    """Rings of every polygon record in the bytes of a .shp file: [[ring, ...], ...]."""
+    if len(data) < 100 or struct.unpack(">i", data[:4])[0] != 9994:
+        raise ValueError("not a shapefile")
+    polys = []
+    off = 100
+    while off + 8 <= len(data):
+        length = struct.unpack(">i", data[off + 4:off + 8])[0] * 2
+        rec = data[off + 8:off + 8 + length]
+        off += 8 + length
+        if length < 4 or len(rec) < length:
+            raise ValueError("shapefile record cut short")
+        if struct.unpack("<i", rec[:4])[0] not in (5, 15, 25):  # polygon, with or without Z/M
+            continue  # e.g. an empty "null shape"
+        if length < 44:
+            raise ValueError("shapefile polygon cut short")
+        nparts, npoints = struct.unpack("<ii", rec[36:44])
+        if nparts < 1 or npoints < 1 or 44 + 4 * nparts + 16 * npoints > len(rec):
+            raise ValueError("shapefile polygon larger than its record")
+        starts = list(struct.unpack(f"<{nparts}i", rec[44:44 + 4 * nparts])) + [npoints]
+        if starts[0] != 0 or any(a >= b for a, b in zip(starts, starts[1:])):
+            raise ValueError("shapefile polygon with parts out of order")
+        base = 44 + 4 * nparts
+        xy = struct.unpack(f"<{2 * npoints}d", rec[base:base + 16 * npoints])
+        polys.append([[(xy[2 * k], xy[2 * k + 1]) for k in range(a, b)] for a, b in zip(starts, starts[1:])])
+    return polys
+
+
+def ravines(zpath, tol=12, min_area=2000):
+    with zipfile.ZipFile(zpath) as z:
+        shp = [i for i in z.infolist() if i.filename.lower().endswith(".shp")]
+        if len(shp) != 1 or shp[0].file_size > MAX_SHP:
+            raise ValueError("expected one .shp of reasonable size in the ravine file")
+        with z.open(shp[0]) as f:
+            data = f.read(MAX_SHP + 1)
+    out = []
+    for rings in shapefile_polygons(data):
+        kept = []
+        for ring in rings:
+            if not all(inside(x, y) for x, y in ring):
+                continue
+            pts = simplify([grid(x, y) for x, y in ring], tol)
+            if len(pts) >= 4 and area_m2(pts) >= min_area:
+                kept.append([c for p in pts for c in p])
+        if kept:
+            out.append(kept)
+    return out
+
+
+def lines(centreline_rows, tol=8):
+    out = collections.defaultdict(list)
+    for r in centreline_rows:
+        layer = LAYERS.get(r.get("FEATURE_CODE_DESC"))
+        if not layer:
+            continue
+        try:
+            geom = json.loads(r["geometry"])
+            parts = geom["coordinates"] if geom["type"] == "MultiLineString" else [geom["coordinates"]]
+            for part in parts:
+                lonlat = [(float(p[0]), float(p[1])) for p in part]
+                if not all(inside(x, y) for x, y in lonlat):
+                    continue
+                pts = simplify([grid(x, y) for x, y in lonlat], tol)
+                if len(pts) >= 2:
+                    out[layer].append([c for p in pts for c in p])
+        except (ValueError, KeyError, IndexError, TypeError):
+            continue  # one unreadable line only leaves a gap in the background
+    return dict(out)
+
+
+def nice(name):
+    """BAYVIEW AVE -> Bayview Ave; O'CONNOR -> O'Connor; SEWELL'S -> Sewell's."""
+    words = []
+    for w in name.split():
+        head, sep, tail = w.partition("'")
+        words.append(head.capitalize() + sep + (tail.capitalize() if len(tail) > 1 else tail.lower()))
+    return " ".join(words)
+
+
+def records(reports, places, days):
+    """One record per reported pair, busiest first, and the list of years covered.
+
+    Every pair must be in `places`: a pair that isn't means places.csv is older than
+    the reports, and calling it unplaceable would be wrong.
+    """
+    ev = events(reports, days)
+    missing = [pair for pair in ev if pair not in places]
+    if missing:
+        raise ValueError(f"places.csv has no row for {len(missing)} reported intersections, "
+                         f"e.g. {' / '.join(missing[0])}: run tools/places again")
+    n_reports = collections.Counter(pair for pair, _ in reports)
+    years = list(range(min(t.year for _, t in reports), max(t.year for _, t in reports) + 1))
+    out = []
+    for pair, times in ev.items():
+        p = places[pair]
+        per = collections.Counter(t.year for t in times)
+        rec = {"name": f"{nice(pair[0])} / {nice(pair[1])}", "match": p["match"], "kind": p["kind"],
+               "events": len(times), "reports": n_reports[pair], "years": [per[y] for y in years]}
+        if p["match"] in ("one", "near"):
+            rec["lat"], rec["lon"] = float(p["lat"]), float(p["lon"])
+        elif p["match"] == "several":
+            # [lat, lon, 1 if a street reaches this one else 0]
+            rec["candidates"] = [[float(c.split()[0]), float(c.split()[1]), int(c.split()[2] == "road")]
+                                 for c in p["candidates"].split(";")]
+            rec["spread_m"] = int(p["spread_m"])
+        out.append(rec)
+    out.sort(key=lambda r: (-r["events"], r["name"]))
+    return out, years
+
+
+def summarise(recs, years, reports, days):
+    def tally(keep):
+        sel = [r for r in recs if keep(r)]
+        return {"places": len(sel), "events": sum(r["events"] for r in sel), "reports": sum(r["reports"] for r in sel)}
+    return {"first_year": years[0], "last_year": years[-1],
+            "last_report": max(t for _, t in reports).strftime("%Y-%m-%d"),
+            "merge_days": days, "all": tally(lambda r: True),
+            "placed": tally(lambda r: r["match"] in ("one", "near")),
+            "several": tally(lambda r: r["match"] == "several"),
+            "none": tally(lambda r: r["match"] == "none"),
+            "placed_offroad": tally(lambda r: r["match"] in ("one", "near") and r["kind"] == "offroad"),
+            "built": datetime.date.today().isoformat()}
+
+
+def write_json(path, text):
+    with open(path + ".part", "w", encoding="utf-8") as fh:
+        fh.write(text)
+    os.replace(path + ".part", path)
+
+
+def main(argv):
+    opts = {"--days": 3.0, "--from": 2013}
+    rest = []
+    args = argv[1:]
+    while args:
+        a = args.pop(0)
+        if a in opts:
+            if not args:
+                print(f"{a} needs a value", file=sys.stderr)
+                return 1
+            try:
+                opts[a] = float(args.pop(0)) if a == "--days" else int(args.pop(0))
+            except ValueError:
+                print(f"{a} needs a number", file=sys.stderr)
+                return 1
+        elif a.startswith("-") or len(rest) == 2:
+            print(__doc__, file=sys.stderr)
+            return 1
+        else:
+            rest.append(a)
+    if not (math.isfinite(opts["--days"]) and opts["--days"] >= 0):
+        print("--days must be 0 or more", file=sys.stderr)
+        return 1
+    root = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
+    data = rest[0] if rest else os.path.join(root, "data")
+    out = rest[1] if len(rest) > 1 else os.path.join(root, "map")
+    csv.field_size_limit(64 * 1024 * 1024)
+    try:
+        reports = wildlife_at_intersections(os.path.join(data, "dead_animals.csv"), opts["--from"])
+        with open(os.path.join(data, "places.csv"), newline="", encoding="utf-8") as fh:
+            places = {(r["street_a"], r["street_b"]): r for r in csv.DictReader(fh)}
+        with open(os.path.join(data, "raw", "centreline.csv"), newline="", encoding="utf-8-sig") as fh:
+            base = lines(csv.DictReader(fh))
+        base["ravine"] = ravines(os.path.join(data, "raw", "ravine.zip"))
+    except (OSError, ValueError, KeyError, csv.Error, zipfile.BadZipFile, struct.error) as e:
+        print(f"could not read the inputs: {e!r} (run tools/fetch, tools/extract and tools/places first)", file=sys.stderr)
+        return 1
+    if not reports:
+        print("no wildlife reports at intersections from that year on", file=sys.stderr)
+        return 1
+    try:
+        recs, years = records(reports, places, opts["--days"])
+    except (ValueError, KeyError, IndexError) as e:
+        print(e, file=sys.stderr)
+        return 1
+    os.makedirs(out, exist_ok=True)
+    base["origin"] = [LON0, LAT0]
+    write_json(os.path.join(out, "basemap.json"), json.dumps(base, separators=(",", ":")))
+    # one record per line, so the file can be read and compared by eye
+    write_json(os.path.join(out, "hotspots.json"),
+               "[\n" + ",\n".join(json.dumps(r, separators=(",", ":"), ensure_ascii=False) for r in recs) + "\n]\n")
+    summary = summarise(recs, years, reports, opts["--days"])
+    write_json(os.path.join(out, "summary.json"), json.dumps(summary, indent=1) + "\n")
+    for name in ("basemap.json", "hotspots.json", "summary.json"):
+        print(f"{name}: {os.path.getsize(os.path.join(out, name)) / 1e6:.2f} MB")
+    print(json.dumps({k: summary[k] for k in ("all", "placed", "several", "none", "placed_offroad")}))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

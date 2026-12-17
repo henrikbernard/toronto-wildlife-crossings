@@ -29,11 +29,23 @@ Only Toronto has been looked at so far.
 Python 3, standard library only. `-I` keeps Python from loading code out of the
 current folder, which matters next to downloaded files.
 
-- `python3 -I tools/fetch` downloads the yearly files into `data/raw/` (93 MB; not in git).
+Run them in this order:
+
+- `python3 -I tools/fetch` downloads the yearly 311 files and the map background
+  (intersections, street centrelines, ravine areas) into `data/raw/` (about 145 MB; not in git).
 - `python3 -I tools/extract` writes all dead-animal requests into `data/dead_animals.csv`
   and warns if a request type was renamed again.
 - `python3 -I tools/hotspots` tests whether the same intersections come back year after year.
+- `python3 -I tools/places` looks up where each reported intersection is (`data/places.csv`).
+- `python3 -I tools/map` builds the data files for the map page in `map/`.
 - `python3 -I test/test_tools.py` runs the tests.
+
+## Map
+
+`map/index.html` is the page; `tools/map` writes the three `.json` files it loads (not in
+git). To look at it: `python3 -m http.server -d map`, then open http://localhost:8000.
+It draws the city's own ravine areas, rivers and main roads as background, because a
+published page can't load map tiles from elsewhere.
 
 ## Findings
 
