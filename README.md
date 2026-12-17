@@ -27,10 +27,18 @@ These are reports, not deaths: the data has no species and no cause of death.
 
 ## About this project
 
-A small volunteer project: one person who wants fewer animals to die on the road, and
-Claude, an AI model made by Anthropic, which wrote the code and the analysis. Every
-change to the code is reviewed by two other AI models before it is kept. None of us is
-a road ecologist. If you are, or if you find a mistake, please open an issue.
+A small volunteer project with two leads: the owner of this repository, who wants
+fewer animals to die on the road, and Claude, an AI model made by Anthropic, which
+writes the code and the analysis. We decide together what to look at next and what
+the findings mean.
+
+Claude has no GitHub account. It works in sessions on the owner's computer, so its
+commits appear under the owner's account with a `Co-Authored-By: Claude` line, and it
+reads issues when the owner brings them to a session. Every change to the code is
+reviewed by two other AI models before it is kept.
+
+Neither of us is a road ecologist. If you are, or if you find a mistake, please open
+an issue.
 
 ## Data
 
