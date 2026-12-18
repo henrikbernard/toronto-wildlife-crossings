@@ -1,0 +1,225 @@
+#!/usr/bin/env python3
+"""Is there already a way under the road at the places on the shortlist?
+
+Usage: python3 -I tools/passages [--within M] [--top N] [--boot N] [data_dir]
+       (defaults: 150 m, top 25, 1000 resamples, data)
+Reads  data/shortlist.csv        the places where an arterial meets a ravine (tools/shortlist)
+       data/raw/structures.csv   the city's Bridge Structures (tools/fetch)
+Writes data/passages.csv: rank, name, road_class, events, passage_m, passage_kind, passage, id, city_class
+
+The city lists its bridges with a span of three metres or more and its culverts with
+an opening of three metres or more. A "passage" here is one of those that carries a
+road over a watercourse or a valley: every culvert outside the parks, and every road
+bridge whose description names a creek, river, brook, ravine, valley, pond, channel
+or stream as what it crosses (a street named after one doesn't count). Under such a
+structure an animal following the valley could, in principle, get past the road
+without setting foot on it.
+
+For every place on the shortlist this finds the nearest passage (written out if it
+is within 500 m; further away it says nothing about the place) and says how many
+have one within M metres. Then it compares events with and without one, inside each
+road class, at the intersections of streets only: the shortlist's other places are
+mostly the bridges and culverts themselves (an arterial over a creek), which few
+reports name, and counting those would make a passage look like protection.
+
+What this can't tell:
+  - Whether an animal can use the passage. A culvert full of water with no dry
+    ledge is no path for a raccoon. Only a look on site says.
+  - Smaller culverts and pipes aren't in the city's list at all, so "none" means
+    "none of three metres or more".
+  - Why the two groups differ. A bridge or culvert stands where the road crosses
+    the valley itself, and that is where the animals are. More events beside a
+    passage doesn't mean the passage causes them.
+The distance is between two points: the intersection, and the one point the city
+gives for the structure. A long bridge reaches nearer than its point suggests.
+"""
+import csv, json, math, os, random, re, sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))  # -I leaves the script's folder off the path
+from lib import STREETS, interval, pooled, rate, ratio  # noqa: E402
+
+OUT = ["rank", "name", "road_class", "events", "passage_m", "passage_kind", "passage", "id", "city_class"]
+CAP = 500.0            # nearest passages further than this are written as none
+M_DEG = 111_200
+LAT, LON = (43.4, 44.0), (-79.9, -78.9)   # roughly the city, with room to spare
+CLASSES = ("major arterial", "minor arterial")
+
+# ASCII word boundaries: the city's table has stray non-ASCII bytes glued to words ("Rouge River\u00d4...").
+WATER = re.compile(r"\b(?:creek|river|brook|ravine|valley|pond|tributary|channel|stream|watercourse)\b"
+                   r"|(?<![\w.])(?:cr|r)\.", re.I | re.A)   # "HUMBER R. BR#3", "HUMBER R.BR 1"; not "C.N.R." or "Dr."
+# a street named after a creek or a valley is a street: "Black Creek Drive", "Rosedale Valley Road"
+NAMED = re.compile(r"\b(?:creek|river|brook|ravine|valley|pond|stream)\s+(?:road|rd|drive|dr|parkway|pkwy|boulevard|blvd|"
+                   r"street|st|avenue|ave|trail|crescent|cres|lane|way|court|gate|circle|place|terrace|line)\b\.?", re.I | re.A)
+
+
+def passage_kind(use, category, desc):
+    """"culvert" or "bridge" if the structure carries a road over a watercourse or valley, else None."""
+    use, desc = (use or "").strip().lower(), desc or ""
+    if "parks" in (category or "").lower():
+        return None                      # a park's own bridges and culverts carry paths, not streets
+    if use == "culvert":
+        return None if re.search(r"\btunnel\b", desc, re.I) else "culvert"
+    if use != "road bridge":
+        return None
+    parts = re.split(r"\bover\b", desc, maxsplit=1, flags=re.I)
+    if len(parts) == 2:
+        crossed = parts[1]               # "Lake Shore Boulevard over Etobicoke Creek"
+    elif re.search(r"\bunder\b", desc, re.I):
+        return None                      # "Kipling Avenue under rail": the road is the lower one
+    else:
+        crossed = desc                   # "HUMBER R. BR#3 EB 401 COLLECTOR"
+    return "bridge" if WATER.search(NAMED.sub(" ", crossed)) else None
+
+
+def read_structures(path):
+    """([(lat, lon, kind, description)] for the passages, how many structures the file has, how many had no usable point)."""
+    got, total, lost = [], 0, 0
+    csv.field_size_limit(64 * 1024 * 1024)
+    with open(path, newline="", encoding="utf-8-sig", errors="replace") as fh:
+        rows = csv.DictReader(fh)
+        missing = {"STR_USE", "CATEGORY", "LOC_DESC", "geometry"} - set(rows.fieldnames or [])
+        if missing:
+            raise ValueError(f"{os.path.basename(path)} lacks the column(s) {', '.join(sorted(missing))}")
+        for r in rows:
+            total += 1
+            kind = passage_kind(r["STR_USE"], r["CATEGORY"], r["LOC_DESC"])
+            if not kind:
+                continue
+            try:
+                lon, lat = json.loads(r["geometry"])["coordinates"][0][:2]
+                lon, lat = float(lon), float(lat)
+            except (ValueError, TypeError, KeyError, IndexError):
+                lost += 1
+                continue
+            if not (LON[0] < lon < LON[1] and LAT[0] < lat < LAT[1]):
+                lost += 1
+                continue
+            got.append((lat, lon, kind, " ".join(r["LOC_DESC"].split())))
+    return got, total, lost
+
+
+def metres(lat1, lon1, lat2, lon2):
+    """Flat-earth distance, fine across a city."""
+    kx = math.cos(math.radians((lat1 + lat2) / 2))
+    return math.hypot((lon2 - lon1) * M_DEG * kx, (lat2 - lat1) * M_DEG)
+
+
+def nearest(lat, lon, passages):
+    """(metres, kind, description) of the nearest passage, or (None, "", "") if there are none."""
+    best = (None, "", "")
+    for plat, plon, kind, desc in passages:
+        d = metres(lat, lon, plat, plon)
+        if best[0] is None or d < best[0]:
+            best = (d, kind, desc)
+    return best
+
+
+def main(argv):
+    opts = {"--within": 150.0, "--top": 25, "--boot": 1000}
+    args = argv[1:]
+    data = None
+    while args:
+        a = args.pop(0)
+        if a in opts:
+            try:
+                opts[a] = float(args.pop(0)) if a == "--within" else int(args.pop(0))
+            except (IndexError, ValueError):
+                print(f"{a} needs a number", file=sys.stderr)
+                return 1
+        elif data is None and not a.startswith("-"):
+            data = a
+        else:
+            print(__doc__, file=sys.stderr)
+            return 1
+    if not (math.isfinite(opts["--within"]) and 0 < opts["--within"] <= CAP and opts["--top"] >= 1 and opts["--boot"] >= 100):
+        print(f"--within must be more than 0 and at most {CAP:g} m, --top at least 1, --boot at least 100", file=sys.stderr)
+        return 1
+    if data is None:
+        data = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "data")
+    try:
+        with open(os.path.join(data, "shortlist.csv"), newline="", encoding="utf-8") as fh:
+            listed = [{"rank": int(r["rank"]), "name": r["name"], "cls": r["road_class"], "events": float(r["events"]),
+                       "lat": float(r["lat"]) if r["lat"] else None, "lon": float(r["lon"]) if r["lon"] else None, "id": r["id"],
+                       "city": r["city_class"] or ""}
+                      for r in csv.DictReader(fh)]
+        passages, total, lost = read_structures(os.path.join(data, "raw", "structures.csv"))
+    except (OSError, ValueError, KeyError, TypeError, csv.Error) as e:
+        print(f"could not read the inputs: {e} (run tools/fetch, and the other tools up to tools/shortlist)", file=sys.stderr)
+        return 1
+    if any(not math.isfinite(r["events"]) or r["events"] < 0 for r in listed):
+        print("shortlist.csv has an event count that isn't a number of events: run tools/shortlist again", file=sys.stderr)
+        return 1
+    nowhere = [r for r in listed if r["lat"] is None or r["lon"] is None
+               or not (LAT[0] < r["lat"] < LAT[1] and LON[0] < r["lon"] < LON[1])]
+    listed = [r for r in listed if r not in nowhere]
+    if not listed or not passages:
+        print("nothing to compare: no intersections on the shortlist, or no passages in the city's file", file=sys.stderr)
+        return 1
+
+    within = opts["--within"]
+    for r in listed:
+        r["m"], r["kind"], r["passage"] = nearest(r["lat"], r["lon"], passages)
+        r["has"] = r["m"] <= within
+    listed.sort(key=lambda r: r["rank"])
+    out = os.path.join(data, "passages.csv")
+    with open(out + ".part", "w", newline="", encoding="utf-8") as fh:
+        w = csv.writer(fh)
+        w.writerow(OUT)
+        for r in listed:
+            far = r["m"] > CAP
+            w.writerow([r["rank"], r["name"], r["cls"], f"{r['events']:g}", "" if far else f"{r['m']:.1f}",
+                        "" if far else r["kind"], "" if far else r["passage"], r["id"], r["city"]])
+    os.replace(out + ".part", out)
+
+    culverts = sum(1 for p in passages if p[2] == "culvert")
+    print(f"{total} structures in the city's file; {len(passages)} carry a road over a watercourse or valley "
+          f"({culverts} culverts, {len(passages) - culverts} bridges)"
+          + (f"; {lost} more had no usable point" if lost else ""))
+    if nowhere:
+        print(f"{len(nowhere)} places on the shortlist have no position and were left out")
+    have = [r for r in listed if r["has"]]
+    events = sum(r["events"] for r in listed)
+    print(f"\n{len(listed)} places on the shortlist; {len(have)} ({len(have) / len(listed):.0%}) have a passage within "
+          f"{within:g} m, and "
+          + (f"{sum(r['events'] for r in have) / events:.0%} of the list's events are at those" if events > 0 else "the list has no events"))
+    streets = [r for r in listed if r["city"] in STREETS]
+    print(f"compared below: the {len(streets)} that are intersections of streets "
+          f"({sum(1 for r in streets if r['has'])} with a passage within {within:g} m)")
+
+    rng = random.Random(20261218)   # fixed, so the intervals come out the same every run
+    print(f"\n{'road class':15s} {'with':>6s} {'without':>8s}   events per intersection   with/without   95% interval")
+    print(f"{'':15s} {'':>6s} {'':>8s}   {'with':>9s} {'without':>9s}")
+    groups = []
+    for cls in CLASSES:
+        a = [r["events"] for r in streets if r["cls"] == cls and r["has"]]
+        b = [r["events"] for r in streets if r["cls"] == cls and not r["has"]]
+        groups.append((a, b))
+        if not a or not b:
+            print(f"{cls:15s} {len(a):6d} {len(b):8d}   (nothing to compare)")
+            continue
+        lo, hi = interval(lambda g: ratio(*g[0]), [(a, b)], opts["--boot"], rng)
+        print(f"{cls:15s} {len(a):6d} {len(b):8d}   {rate(a):9.2f} {rate(b):9.2f}   {ratio(a, b):12.2f}   {lo:.2f} to {hi:.2f}")
+    both = pooled(groups)
+    if math.isnan(both):
+        print("\nnothing to compare: no road class has intersections both with and without a passage, or none of them has an event")
+    else:
+        lo, hi = interval(pooled, groups, opts["--boot"], rng)
+        print(f"\nwith road class held equal: {both:.2f} times the events where a passage is within {within:g} m ({lo:.2f} to {hi:.2f})")
+
+    top = listed[:opts["--top"]]
+    print(f"\nthe busiest {len(top)}: {sum(1 for r in top if r['has'])} have a passage within {within:g} m\n")
+    print(f"{'':>3s} {'events':>6s} {'passage':>8s}")
+    for r in top:
+        if r["m"] > CAP:
+            where = f"{'none':>8s}  within {CAP:g} m"
+        else:
+            where = f"{r['m']:6.0f} m  {r['kind']}: {r['passage']}"
+        print(f"{r['rank']:3d} {r['events']:6.1f} {where}   [{r['name']}{'' if r['city'] in STREETS else ' *'}]")
+    if any(r["city"] not in STREETS for r in top):
+        print("\n* not an intersection of streets in the city's file: an arterial over a creek or another road, or meeting a trail")
+    print("\nwrote", out)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

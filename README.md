@@ -15,18 +15,24 @@ and caveats are in [FINDINGS.md](FINDINGS.md).
 - **The same intersections come back year after year.** Split the years into two
   halves that share no reports: 69 of the 100 busiest intersections of one half are
   among the busiest of the other. Chance would give about 1.
-- **The size of the road matters most.** Intersections on major arterials are 17% of
-  all street intersections and have 55% of the events.
+- **The size of the road matters most.** Intersections on major arterials are 20% of
+  all street intersections and have 56% of the events.
 - **A ravine nearby adds to it.** Within the same road class, intersections within
-  100 m of a ravine area have about 1.25 times the events of those further away. On
-  local streets a ravine makes no difference.
+  100 m of a ravine area have about 1.5 times the events of those further away, and
+  1.7 times on major arterials. On local streets a ravine nearby goes with slightly
+  fewer. (Until 2026-12-18 this said 1.25: we had counted places as intersections
+  that aren't. FINDINGS.md has the correction.)
 - **Events follow the number of cars.** With speed held equal, the busier half of
   intersections has about 1.5 times the events. Streets that are faster but equally
   busy show no difference, and on arterials neither does the number of pedestrians.
 
-- **A shortlist.** 1,685 arterial intersections close to a ravine have a fifth of all
-  events. The busiest are named in FINDINGS.md; most had an event in every one of the
-  14 years.
+- **A shortlist.** 1,685 places where an arterial road runs close to a ravine have a
+  fifth of all events. The busiest are named in FINDINGS.md; most had an event in every
+  one of the 14 years.
+- **A bridge nearby doesn't go with fewer events.** Intersections on the shortlist
+  with a bridge or large culvert over a watercourse within 150 m have about as many
+  events as the others (1.14 times; 0.89 to 1.45). Whether animals can use those
+  passages, the data can't say.
 
 These are reports, not deaths: the data has no species and no cause of death.
 
@@ -59,6 +65,9 @@ What it does not have:
 - **Cause.** Hit by a car, or sick and died beside the road: no difference here.
 - **Time of death.** Only when somebody reported it, mostly in the morning.
 - **A road, necessarily.** Some "intersections" are two park trails.
+- **An intersection, necessarily.** A third of the places in the city's intersection
+  file are where a street meets a trail, a lane, a river or a railway. Rates are
+  compared only between the ones the city classes as streets meeting.
 - 2010 to 2012 are incomplete, and November and December 2021 are missing.
 
 Only Toronto has been looked at so far.
@@ -71,8 +80,8 @@ current folder, which matters next to downloaded files.
 Run them in this order:
 
 - `python3 -I tools/fetch` downloads the yearly 311 files and the map background
-  (intersections, street centrelines, ravine areas) and the latest traffic counts into
-  `data/raw/` (about 150 MB; not in git).
+  (intersections, street centrelines, ravine areas), the latest traffic counts and
+  the city's bridges and culverts into `data/raw/` (about 150 MB; not in git).
 - `python3 -I tools/extract` writes all dead-animal requests into `data/dead_animals.csv`
   and warns if a request type was renamed again.
 - `python3 -I tools/hotspots` tests whether the same intersections come back year after year.
@@ -82,8 +91,11 @@ Run them in this order:
   areas, inside each road class.
 - `python3 -I tools/traffic` asks whether events follow the number of cars, their speed
   or the number of pedestrians, each with the others held equal.
-- `python3 -I tools/shortlist` names the places: arterial intersections near a ravine,
+- `python3 -I tools/shortlist` names the places: where an arterial road meets a ravine,
   ranked by events.
+- `python3 -I tools/passages` finds the nearest bridge or large culvert over a
+  watercourse for each place on the shortlist (the city's Bridge Structures), and
+  compares events with and without one nearby.
 - `python3 -I tools/map` builds the data files for the map page in `map/`.
 - `python3 -I test/test_tools.py` runs the tests.
 

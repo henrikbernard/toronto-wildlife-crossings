@@ -8,6 +8,12 @@ RANK = {"Expressway": 6, "Expressway Ramp": 6, "Major Arterial": 5, "Major Arter
         "Minor Arterial": 4, "Minor Arterial Ramp": 4, "Collector": 3, "Collector Ramp": 3, "Local": 2,
         "Laneway": 1, "Access Road": 1, "Other Ramp": 1, "Busway": 1}
 CLASSES = {6: "expressway", 5: "major arterial", 4: "minor arterial", 3: "collector", 2: "local", 1: "lane", 0: "offroad"}
+# The city's own classes for an intersection where streets meet (city_class in
+# crossings.csv). Its file lists half as many places again that aren't that: a street
+# meeting a trail, a walkway, a lane, a river or a railway, or passing over or under
+# something. Hardly anyone names those in a report, so they are listed but never
+# counted as intersections when rates are compared.
+STREETS = ("major", "minor")
 
 
 def events(rows, days):

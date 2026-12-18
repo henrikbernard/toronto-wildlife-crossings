@@ -2,7 +2,8 @@
 """Do dead-wildlife events follow the number of cars, their speed, or the number of people walking past?
 
 Usage: python3 -I tools/traffic [--boot N] [data_dir]      (defaults: 1000 resamples, data)
-Reads  data/ravines.csv              the compared street intersections and their events (tools/ravines)
+Reads  data/ravines.csv              the listed places and their events (tools/ravines); the intersections
+                                     of streets among them (city_class major or minor) are compared
        data/raw/centreline.csv       which intersections each stretch of street runs between
        data/raw/counts_midblock.csv  the city's latest count on a stretch of street: vehicles per
                                      day and, where measured, speed
@@ -34,14 +35,14 @@ events are 2013 on while most counts are recent; a band still has some spread in
 import collections, csv, math, os, random, statistics, sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))  # -I leaves the script's folder off the path
-from lib import CLASSES, RANK, interval, pooled, rate  # noqa: E402
+from lib import CLASSES, RANK, STREETS, interval, pooled, rate  # noqa: E402
 
 ORDER = ["major arterial", "minor arterial", "collector", "local"]
-OUT = ["id", "road_class", "events", "ravine_m", "day_volume", "speed85", "vehicles", "pedestrians", "count_kind"]
+OUT = ["id", "road_class", "events", "ravine_m", "day_volume", "speed85", "vehicles", "pedestrians", "count_kind", "city_class"]
 KINDS = ("14", "8R", "8S")   # the count types in the intersection file: 14 hours, two 8-hour schedules
 MIN_BAND = 20                # fewer crossings than this in a band: not split
 MIN_HALF = 0.25              # a "half" smaller than this share of its band is no comparison
-NEEDS = {"ravines.csv": ["id", "road_class", "ravine_m", "events"],
+NEEDS = {"ravines.csv": ["id", "road_class", "ravine_m", "events", "city_class"],
          "centreline.csv": ["CENTRELINE_ID", "FROM_INTERSECTION_ID", "TO_INTERSECTION_ID", "FEATURE_CODE_DESC"],
          "counts_midblock.csv": ["centreline_id", "avg_daily_vol", "avg_85th_percentile_speed"],
          "counts_intersections.csv": ["centreline_type", "centreline_id", "count_duration", "total_vehicle",
@@ -225,21 +226,24 @@ def main(argv):
         data = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "data")
     csv.field_size_limit(64 * 1024 * 1024)
     try:
-        crossings = [{"id": r["id"], "cls": r["road_class"], "events": float(r["events"]), "ravine_m": r["ravine_m"]}
-                     for r in table(os.path.join(data, "ravines.csv"), encoding="utf-8")]
+        every = [{"id": r["id"], "cls": r["road_class"], "events": float(r["events"]), "ravine_m": r["ravine_m"],
+                  "city": r["city_class"]} for r in table(os.path.join(data, "ravines.csv"), encoding="utf-8")]
         segments = {r["CENTRELINE_ID"]: (r["FROM_INTERSECTION_ID"], r["TO_INTERSECTION_ID"], CLASSES[RANK.get(r["FEATURE_CODE_DESC"], 0)])
                     for r in table(os.path.join(data, "raw", "centreline.csv"), encoding="utf-8-sig")}
         mid = midblock(table(os.path.join(data, "raw", "counts_midblock.csv"), encoding="utf-8-sig"), segments,
-                       {c["id"]: c["cls"] for c in crossings})
+                       {c["id"]: c["cls"] for c in every})
         tmc = at_intersections(table(os.path.join(data, "raw", "counts_intersections.csv"), encoding="utf-8-sig"))
     except (OSError, ValueError, KeyError, csv.Error) as e:
         print(f"could not read the inputs: {e!r} (run tools/fetch, then the other tools up to tools/ravines)", file=sys.stderr)
         return 1
+    # Every listed place gets its traffic and goes into traffic.csv (tools/shortlist names
+    # places of any kind). Only the intersections of streets are compared.
+    crossings = [c for c in every if c["city"] in STREETS]
     if not crossings:
-        print("ravines.csv lists no intersections", file=sys.stderr)
+        print("ravines.csv lists no intersections of streets", file=sys.stderr)
         return 1
 
-    for c in crossings:
+    for c in every:
         c["day_volume"], c["speed85"] = mid.get(c["id"], (None, None))
         c["vehicles"], c["pedestrians"], c["kind"] = tmc.get(c["id"], (None, None, None))
     out = os.path.join(data, "traffic.csv")
@@ -247,9 +251,9 @@ def main(argv):
     with open(out + ".part", "w", newline="", encoding="utf-8") as fh:
         w = csv.writer(fh)
         w.writerow(OUT)
-        for c in crossings:
+        for c in every:
             w.writerow([c["id"], c["cls"], f"{c['events']:g}", c["ravine_m"], blank(c["day_volume"]), blank(c["speed85"]),
-                        blank(c["vehicles"]), blank(c["pedestrians"]), c["kind"] or ""])
+                        blank(c["vehicles"]), blank(c["pedestrians"]), c["kind"] or "", c["city"]])
     os.replace(out + ".part", out)
 
     rng = random.Random(20261217)   # fixed, so the intervals come out the same every run

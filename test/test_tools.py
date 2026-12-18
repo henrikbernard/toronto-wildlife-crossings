@@ -15,8 +15,8 @@ def load(name):
     return mod
 
 
-extract, hotspots, places, mapper, fetch, ravines, traffic, shortlist = (
-    load(n) for n in ("extract", "hotspots", "places", "map", "fetch", "ravines", "traffic", "shortlist"))
+extract, hotspots, places, mapper, fetch, ravines, traffic, shortlist, passages = (
+    load(n) for n in ("extract", "hotspots", "places", "map", "fetch", "ravines", "traffic", "shortlist", "passages"))
 HEAD = ",".join(extract.HEADER) + "\r\n"
 
 
@@ -198,8 +198,8 @@ class Hotspots(unittest.TestCase):
             self.assertEqual(run(hotspots, "--bogus")[0], 1)
 
 
-def crossing(ident, desc, lat, lon):
-    return {"INTERSECTION_ID": ident, "INTERSECTION_DESC": desc,
+def crossing(ident, desc, lat, lon, city="Minor-Single Level"):
+    return {"INTERSECTION_ID": ident, "INTERSECTION_DESC": desc, "CLASSIFICATION_DESC": city,
             "geometry": json.dumps({"type": "MultiPoint", "coordinates": [[lon, lat]]})}
 
 
@@ -231,9 +231,9 @@ class Places(unittest.TestCase):
         self.idx, self.skipped, self.crossings = places.index([
             crossing("1", "Main St / O'Connor Dr", 43.70, -79.40),
             crossing("1", "Main St / O'Connor Dr", 43.70, -79.40),          # the same place, second level
-            crossing("2", "Main St / Side Rd", 43.71, -79.40),               # one level lists two names,
-            crossing("2", "Main St / Creek Trl / Side Rd", 43.71, -79.40),   # another all three
-            crossing("4", "Creek Trl / Park Trl", 43.72, -79.41),
+            crossing("2", "Main St / Side Rd", 43.71, -79.40, "Pseudo Intersection-Overpass/Underpass"),   # one level lists two names,
+            crossing("2", "Main St / Creek Trl / Side Rd", 43.71, -79.40, "Major-Multi Level"),              # another all three
+            crossing("4", "Creek Trl / Park Trl", 43.72, -79.41, "Lesser-Single Level"),
             crossing("6", "Split Rd / Wide Ave", 43.7300, -79.4200),
             crossing("7", "Split Rd / Wide Ave", 43.7305, -79.4200),         # 56 m north: one divided road
             crossing("8", "Long Rd / Winding Rd", 43.60, -79.50),
@@ -244,15 +244,24 @@ class Places(unittest.TestCase):
                 {"type": "MultiPoint", "coordinates": [[-79.30, 43.70], [-79.30, 43.71]]})},   # two points in one row
             {"INTERSECTION_ID": "13", "INTERSECTION_DESC": "Dot St / Point Ave", "geometry": json.dumps(
                 {"type": "Point", "coordinates": [-79.31, 43.70]})},
-            crossing("4", "Same Spot Rd / Other Rd", 43.74, -79.43),         # a trail's id first,
+            crossing("4", "Same Spot Rd / Other Rd", 43.74, -79.43, "Lesser-Single Level"),   # a trail's id first,
             crossing("6", "Same Spot Rd / Other Rd", 43.74, -79.43),         # then a street's, at the same point
         ], lines)
 
     def test_index(self):
         self.assertEqual(self.skipped, 2)
         self.assertEqual(self.idx[("MAIN ST", "OCONNOR DR")], [(43.70, -79.40, True, "1")])
-        self.assertEqual(self.crossings["1"], [43.70, -79.40, "major arterial", 2])
-        self.assertEqual(self.crossings["2"], [43.71, -79.40, "major arterial", 3])   # the biggest street wins
+        self.assertEqual(self.crossings["1"], [43.70, -79.40, "major arterial", 2, "minor"])
+        # the biggest street wins; and it is a meeting of streets if any of its levels says so
+        self.assertEqual(self.crossings["2"], [43.71, -79.40, "major arterial", 3, "major"])
+        # a trail's crossing keeps the city's word for it
+        self.assertEqual(self.crossings["4"][4], "lesser")
+        self.assertEqual(self.crossings["12"][4], "")    # the file gave no class
+        self.assertEqual([places.city_class(x) for x in ("Minor-Single Level", "Major-Multi Level", "Lesser-Single Level",
+                                                         "Pseudo Intersection-Overpass/Underpass", "Cul de Sac-Single Level",
+                                                         "Expressway Interchange-Single Level", "Statistical-Single Level",
+                                                         "Error No Domain Descrption", "", None)],
+                         ["minor", "major", "lesser", "pseudo", "cul de sac", "interchange", "statistical", "", "", ""])
         self.assertEqual((self.crossings["4"][2], self.crossings["6"][2], self.crossings["13"][2]), ("offroad", "local", "offroad"))
         self.assertNotIn("10", self.crossings)
         self.assertEqual(self.idx[("OTHER RD", "SAME SPOT RD")], [(43.74, -79.43, True, "6")])   # the street's id wins
@@ -287,8 +296,8 @@ class Places(unittest.TestCase):
                 w.writerow(["1", "2", "Local", "{}"])
             with open(os.path.join(d, "raw", "intersections.csv"), "w", newline="") as fh:
                 w = csv.writer(fh)
-                w.writerow(["INTERSECTION_ID", "INTERSECTION_DESC", "geometry"])
-                w.writerow(["1", "A Ave / B St", '{"type": "MultiPoint", "coordinates": [[-79.4, 43.7]]}'])
+                w.writerow(["INTERSECTION_ID", "INTERSECTION_DESC", "CLASSIFICATION_DESC", "geometry"])
+                w.writerow(["1", "A Ave / B St", "Minor-Single Level", '{"type": "MultiPoint", "coordinates": [[-79.4, 43.7]]}'])
             with open(os.path.join(d, "dead_animals.csv"), "w", newline="") as fh:
                 w = csv.writer(fh)
                 w.writerow(extract.OUT)
@@ -303,7 +312,7 @@ class Places(unittest.TestCase):
             self.assertEqual(got, [places.OUT, ["A AVE", "B ST", "one", "road", "43.700000", "-79.400000", "0", "", "1"],
                                    ["A AVE", "Z ST", "none", "", "", "", "", "", ""]])
             with open(os.path.join(d, "crossings.csv"), newline="") as fh:
-                self.assertEqual(list(csv.reader(fh)), [places.CROSSINGS, ["1", "43.700000", "-79.400000", "local", "2"]])
+                self.assertEqual(list(csv.reader(fh)), [places.CROSSINGS, ["1", "43.700000", "-79.400000", "local", "2", "minor"]])
             self.assertRegex(out, r"one\s+1\s+2\s+66.7%")
             self.assertEqual(run(places, os.path.join(d, "missing"))[0], 1)
 
@@ -475,33 +484,55 @@ class Ravines(unittest.TestCase):
             with open(os.path.join(d, "crossings.csv"), "w", newline="") as fh:
                 w = csv.writer(fh)
                 w.writerow(places.CROSSINGS)
-                w.writerow(["1", "43.705", "-79.495", "local", "2"])        # inside
-                w.writerow(["2", "43.7105", "-79.495", "local", "2"])       # 56 m north of it
-                w.writerow(["3", "43.75", "-79.495", "local", "3"])         # far
-                w.writerow(["4", "43.76", "-79.495", "local", "2"])         # far, nothing reported
-                w.writerow(["5", "43.705", "-79.495", "offroad", "2"])      # not a street: left out
-                w.writerow(["6", "43.705", "-79.495", "local", "1"])        # one name: left out
+                w.writerow(["1", "43.705", "-79.495", "local", "2", "minor"])        # inside
+                w.writerow(["2", "43.7105", "-79.495", "local", "2", "minor"])       # 56 m north of it
+                w.writerow(["3", "43.75", "-79.495", "local", "3", "major"])         # far
+                w.writerow(["4", "43.76", "-79.495", "local", "2", "minor"])         # far, nothing reported
+                w.writerow(["5", "43.705", "-79.495", "offroad", "2", "minor"])      # not a street: left out
+                w.writerow(["6", "43.705", "-79.495", "local", "1", "minor"])        # one name: left out
+                w.writerow(["7", "43.705", "-79.495", "local", "2", "lesser"])       # a street and a trail: left out,
+                w.writerow(["8", "43.76", "-79.495", "local", "2", "pseudo"])        # a street and a river: left out,
+                w.writerow(["9", "43.76", "-79.495", "local", "2", ""])              # and so is a place of no known class
             with open(os.path.join(d, "places.csv"), "w", newline="") as fh:
                 w = csv.writer(fh)
                 w.writerow(places.OUT)
                 w.writerow(["A", "B", "one", "road", "43.705", "-79.495", "0", "", "1"])
                 w.writerow(["C", "D", "one", "road", "43.75", "-79.495", "0", "", "3"])
                 w.writerow(["E", "F", "one", "offroad", "43.705", "-79.495", "0", "", "5"])
+                w.writerow(["I", "J", "one", "road", "43.705", "-79.495", "0", "", "7"])
                 w.writerow(["G", "H", "several", "road", "", "", "900", "x", "8 9"])
             with open(os.path.join(d, "dead_animals.csv"), "w", newline="") as fh:
                 w = csv.writer(fh)
                 w.writerow(extract.OUT)
-                for day, a, b in ((1, "A", "B"), (10, "A", "B"), (20, "A", "B"), (1, "C", "D"), (1, "E", "F"), (1, "G", "H")):
+                for day, a, b in ((1, "A", "B"), (10, "A", "B"), (20, "A", "B"), (1, "C", "D"), (1, "E", "F"), (1, "G", "H"), (1, "I", "J")):
                     w.writerow([f"2020-01-{day:02d} 09:00:00", "wildlife", "Closed", "intersection", "", a, b, "W", "t"])
             code, out, err = run(ravines, "--boot", "100", d)
             self.assertEqual((code, err), (0, ""))
             self.assertIn("4 street intersections with two or more names; 4 events at them, 2020-2020", out)
-            self.assertIn("not compared: 1 events at pairs that meet in several places, 0 at names the city's file lacks, 1 at crossings", out)
+            self.assertIn("listed but not compared: 3 places the city doesn't class as streets meeting", out)
+            self.assertIn("one street over another), with 1 events", out)
+            self.assertIn("not placed: 1 events at pairs that meet in several places, 0 at names the city's file lacks, 1 at crossings", out)
             self.assertIn("2 intersections (50%)", out)
             self.assertRegex(out, r"local\s+2\s+2\s+1\.50\s+0\.50\s+3\.00")
             with open(os.path.join(d, "ravines.csv"), newline="") as fh:
-                self.assertEqual(list(csv.reader(fh))[1:], [["1", "local", "0.0", "3"], ["2", "local", "55.6", "0"],
-                                                            ["3", "local", "500.0", "1"], ["4", "local", "500.0", "0"]])
+                self.assertEqual(list(csv.reader(fh)), [
+                    ["id", "road_class", "ravine_m", "events", "city_class"],
+                    ["1", "local", "0.0", "3", "minor"], ["2", "local", "55.6", "0", "minor"],
+                    ["3", "local", "500.0", "1", "major"], ["4", "local", "500.0", "0", "minor"],
+                    # listed with their events, for the shortlist; not compared
+                    ["7", "local", "0.0", "1", "lesser"], ["8", "local", "500.0", "0", "pseudo"], ["9", "local", "500.0", "0", ""]])
+            # a crossings.csv from before the city's class was added: say what to do
+            with open(os.path.join(d, "crossings.csv")) as fh:
+                kept = fh.read()
+            with open(os.path.join(d, "crossings.csv"), "w", newline="") as fh:
+                w = csv.writer(fh)
+                w.writerow(places.CROSSINGS[:5])
+                w.writerow(["1", "43.705", "-79.495", "local", "2"])
+            code, _, err = run(ravines, "--boot", "100", d)
+            self.assertEqual(code, 1)
+            self.assertIn("city_class", err)
+            with open(os.path.join(d, "crossings.csv"), "w", newline="") as fh:
+                fh.write(kept)
             # a shapefile in some other coordinate system must not be taken for ravines (or fill the memory)
             with zipfile.ZipFile(os.path.join(d, "raw", "ravine.zip"), "w") as z:
                 z.writestr("R.shp", shp_bytes([[[(0.0, 0.0), (0.0, 600000.0), (600000.0, 600000.0), (0.0, 0.0)]]]))
@@ -596,22 +627,25 @@ class Traffic(unittest.TestCase):
             os.mkdir(os.path.join(d, "raw"))
             with open(os.path.join(d, "ravines.csv"), "w", newline="") as fh:
                 w = csv.writer(fh)
-                w.writerow(["id", "road_class", "ravine_m", "events"])
+                w.writerow(["id", "road_class", "ravine_m", "events", "city_class"])
                 for i in range(1, 201):
-                    w.writerow([str(i), "local", "500.0", str(i % 5 + (2 if i > 100 else 0))])
-                w.writerow(["900", "collector", "12.5", "1.5"])
+                    w.writerow([str(i), "local", "500.0", str(i % 5 + (2 if i > 100 else 0)), "minor"])
+                w.writerow(["900", "collector", "12.5", "1.5", "major"])
+                w.writerow(["901", "local", "3.0", "50", "pseudo"])       # a street over a creek: listed, not compared
             with open(os.path.join(d, "raw", "centreline.csv"), "w", newline="") as fh:
                 w = csv.writer(fh)
                 w.writerow(["CENTRELINE_ID", "FROM_INTERSECTION_ID", "TO_INTERSECTION_ID", "FEATURE_CODE_DESC", "geometry"])
                 for i in range(1, 201):
                     w.writerow([f"s{i}", str(i), "", "Local", "{}"])
                 w.writerow(["s900", "900", "", "Local", "{}"])           # a side street at the collector crossing
+                w.writerow(["s901", "901", "", "Local", "{}"])
             with open(os.path.join(d, "raw", "counts_midblock.csv"), "w", newline="") as fh:
                 w = csv.writer(fh)
                 w.writerow(["centreline_id", "avg_daily_vol", "avg_85th_percentile_speed"])
                 for i in range(1, 201):
                     w.writerow([f"s{i}", str(100 * i), str(30 + i % 7) if i != 3 else ""])
                 w.writerow(["s900", "400", "33"])
+                w.writerow(["s901", "20000", "60"])
             with open(os.path.join(d, "raw", "counts_intersections.csv"), "w", newline="") as fh:
                 w = csv.writer(fh)
                 w.writerow(["centreline_type", "centreline_id", "count_duration", "total_vehicle", "total_pedestrian", "latest_count_date"])
@@ -627,9 +661,11 @@ class Traffic(unittest.TestCase):
             with open(os.path.join(d, "traffic.csv"), newline="") as fh:
                 got = list(csv.reader(fh))
             self.assertEqual(got[0], traffic.OUT)
-            self.assertEqual(got[1], ["1", "local", "1", "500.0", "100", "31", "50", "1", "14"])
-            self.assertEqual(got[3], ["3", "local", "3", "500.0", "300", "", "150", "3", "14"])
-            self.assertEqual(got[201], ["900", "collector", "1.5", "12.5", "", "", "", "", ""])   # its side street's count isn't its own
+            self.assertEqual(got[1], ["1", "local", "1", "500.0", "100", "31", "50", "1", "14", "minor"])
+            self.assertEqual(got[3], ["3", "local", "3", "500.0", "300", "", "150", "3", "14", "minor"])
+            self.assertEqual(got[201], ["900", "collector", "1.5", "12.5", "", "", "", "", "", "major"])   # its side street's count isn't its own
+            # the place that isn't an intersection of streets is written with its traffic, and took no part above
+            self.assertEqual(got[202], ["901", "local", "50", "3.0", "20000", "60", "", "", "", "pseudo"])
             with open(os.path.join(d, "raw", "counts_intersections.csv"), "w", newline="") as fh:
                 fh.write("centreline_id,total_vehicle\n1,5\n")
             code, _, err = run(traffic, "--boot", "100", d)
@@ -672,12 +708,12 @@ class Shortlist(unittest.TestCase):
                     w.writerow(header)
                     w.writerows(rows)
             write("traffic.csv", traffic.OUT, [
-                ["1", "major arterial", "3", "20.0", "30000", "", "", "", ""],
-                ["2", "minor arterial", "1", "0.0", "", "", "", "", ""],
-                ["3", "major arterial", "2", "400.0", "", "", "", "", ""],      # too far from a ravine
-                ["4", "local", "1", "5.0", "", "", "", "", ""],                 # not an arterial
-                ["5", "major arterial", "0", "99.6", "", "", "", "", ""]])      # near, never reported
-            write("crossings.csv", places.CROSSINGS, [[str(i), f"43.7{i}", "-79.4", "local", "2"] for i in range(1, 6)])
+                ["1", "major arterial", "3", "20.0", "30000", "", "", "", "", "major"],
+                ["2", "minor arterial", "1", "0.0", "", "", "", "", "", "pseudo"],      # an arterial over a creek
+                ["3", "major arterial", "2", "400.0", "", "", "", "", "", "minor"],     # too far from a ravine
+                ["4", "local", "1", "5.0", "", "", "", "", "", "minor"],                # not an arterial
+                ["5", "major arterial", "0", "99.6", "", "", "", "", "", "minor"]])     # near, never reported
+            write("crossings.csv", places.CROSSINGS, [[str(i), f"43.7{i}", "-79.4", "local", "2", "minor"] for i in range(1, 6)])
             write("places.csv", places.OUT, [
                 ["MAIN ST", "O'CONNOR DR", "one", "road", "", "", "0", "", "1"], ["MAIN ST", "SIDE RD", "one", "road", "", "", "0", "", "2"],
                 ["FAR RD", "MAIN ST", "one", "road", "", "", "0", "", "3"], ["LANE", "MAIN ST", "one", "road", "", "", "0", "", "4"]])
@@ -687,15 +723,18 @@ class Shortlist(unittest.TestCase):
             write("dead_animals.csv", extract.OUT, [[f"{day} 09:00:00", "wildlife", "Closed", "intersection", "", a, b, "W", "t"] for day, a, b in rows])
             code, out, err = run(shortlist, "--top", "2", d)
             self.assertEqual((code, err), (0, ""))
-            self.assertIn("3 arterial intersections within 100 m of a ravine area (60.0% of the 5 compared) have 4 events, 57.1% of all, 2013-2026", out)
-            self.assertRegex(out, r"1\s+3\.0\s+1\.0\s+3\s+20\s+30000\s+Main St / O'Connor Dr \(major\)")
-            self.assertRegex(out, r"2\s+1\.0\s+1\.0\s+1\s+0\s+Main St / Side Rd \(minor\)")
+            self.assertIn("3 places on an arterial within 100 m of a ravine area (60.0% of the 5 listed) have 4 events, 57.1% of all, 2013-2026", out)
+            self.assertIn("2 of them are intersections of streets, with 3 of those events", out)
+            self.assertRegex(out, r"1\s+3\.0\s+1\.0\s+3\s+20\s+30000\s+Main St / O'Connor Dr \(major\)\n")
+            self.assertRegex(out, r"2\s+1\.0\s+1\.0\s+1\s+0\s+Main St / Side Rd \(minor\) \*\n")
+            self.assertIn("* not an intersection of streets in the city's file", out)
             self.assertNotIn("never reported", out)   # third in rank, and only two were asked for
             with open(os.path.join(d, "shortlist.csv"), newline="") as fh:
                 got = list(csv.reader(fh))
             self.assertEqual(got[0], shortlist.OUT)
-            self.assertEqual(got[1], ["1", "Main St / O'Connor Dr", "major arterial", "3", "1", "3", "20", "30000", "43.71", "-79.4", "1"])
-            self.assertEqual(got[3], ["3", "(never reported)", "major arterial", "0", "0", "0", "100", "", "43.75", "-79.4", "5"])
+            self.assertEqual(got[1], ["1", "Main St / O'Connor Dr", "major arterial", "3", "1", "3", "20", "30000", "43.71", "-79.4", "1", "major"])
+            self.assertEqual(got[2][-2:], ["2", "pseudo"])
+            self.assertEqual(got[3], ["3", "(never reported)", "major arterial", "0", "0", "0", "100", "", "43.75", "-79.4", "5", "minor"])
             self.assertEqual(len(got), 4)
             # other settings than the files were built with: refuse instead of listing numbers that don't match
             code, _, err = run(shortlist, "--from", "2020", d)
@@ -703,21 +742,137 @@ class Shortlist(unittest.TestCase):
             self.assertIn("count different events at 3 intersections", err)
             # the same total moved between two crossings must be noticed too
             write("traffic.csv", traffic.OUT, [
-                ["1", "major arterial", "2", "20.0", "30000", "", "", "", ""], ["2", "minor arterial", "2", "0.0", "", "", "", "", ""],
-                ["3", "major arterial", "2", "400.0", "", "", "", "", ""], ["4", "local", "1", "5.0", "", "", "", "", ""],
-                ["5", "major arterial", "0", "99.6", "", "", "", "", ""]])
+                ["1", "major arterial", "2", "20.0", "30000", "", "", "", "", "major"], ["2", "minor arterial", "2", "0.0", "", "", "", "", "", "minor"],
+                ["3", "major arterial", "2", "400.0", "", "", "", "", "", "minor"], ["4", "local", "1", "5.0", "", "", "", "", "", "minor"],
+                ["5", "major arterial", "0", "99.6", "", "", "", "", "", "minor"]])
             self.assertIn("count different events at 2 intersections", run(shortlist, d)[2])
             # nothing reported at any compared crossing: say so instead of dividing by zero
-            write("traffic.csv", traffic.OUT, [["5", "major arterial", "0", "99.6", "", "", "", "", ""]])
+            write("traffic.csv", traffic.OUT, [["5", "major arterial", "0", "99.6", "", "", "", "", "", "minor"]])
             self.assertIn("nothing to rank", run(shortlist, d)[2])
             write("traffic.csv", traffic.OUT, [
-                ["1", "major arterial", "3", "20.0", "30000", "", "", "", ""], ["2", "minor arterial", "1", "0.0", "", "", "", "", ""],
-                ["3", "major arterial", "2", "400.0", "", "", "", "", ""], ["4", "local", "1", "5.0", "", "", "", "", ""],
-                ["5", "major arterial", "0", "99.6", "", "", "", "", ""]])
+                ["1", "major arterial", "3", "20.0", "30000", "", "", "", "", "major"], ["2", "minor arterial", "1", "0.0", "", "", "", "", "", "minor"],
+                ["3", "major arterial", "2", "400.0", "", "", "", "", "", "minor"], ["4", "local", "1", "5.0", "", "", "", "", "", "minor"],
+                ["5", "major arterial", "0", "99.6", "", "", "", "", "", "minor"]])
             self.assertEqual(run(shortlist, "--near", "1", d)[0], 0)
             for bad in (["--top", "0"], ["--near", "-1"], ["--days", "nan"], ["--top"], ["--nope"]):
                 self.assertEqual(run(shortlist, *bad, d)[0], 1)
             self.assertEqual(run(shortlist, os.path.join(d, "missing"))[0], 1)
+
+
+class Passages(unittest.TestCase):
+    def test_passage_kind(self):
+        road, parks = "City Transportation Services", "City Parks, Forestry & Recreation Services"
+        cases = [
+            ("Culvert", road, "Jane Street over Black Creek", "culvert"),
+            ("Culvert", parks, "HIGH PARK - Bridge (  4)", None),                     # under a park path, not a street
+            ("Culvert", road, "Ramp E-N (409WB - 427NB) Tunnel", None),
+            ("Road Bridge", road, "Lake Shore Boulevard over Etobicoke Creek", "bridge"),
+            ("Road Bridge", road, "Steeles Avenue over Don River E Branch", "bridge"),
+            ("Road Bridge", road, "Ellesmere Road over Ellesmere Ravine", "bridge"),
+            ("Road Bridge", road, "Brown's Line over rail - Oakville Mi 9.41", None),
+            ("Road Bridge", road, "Dufferin Street over Yorkdale Dufferin ramp", None),
+            ("Road Bridge", road, "Jane Street over Black Creek Drive", None),         # a street named after a creek
+            ("Road Bridge", road, "Glen Road over Rosedale Valley Road", None),
+            ("Road Bridge", road, "Don Valley Parkway under Don Mills Road", None),    # the road is the lower one
+            ("Road Bridge", road, "Rosedale Valley Road over rail", None),             # the creek is in the street's own name
+            ("Road Bridge", road, "HUMBER R. BR#3 EB 401 COLLECTOR", "bridge"),
+            ("Road Bridge", road, "HUMBER R.BR 1", "bridge"),
+            ("Road Bridge", road, "Main Street over Humber R.", "bridge"),
+            ("Road Bridge", road, "C.P.R. OVERHEAD WIDENING BRIDGE #16", None),
+            ("Road Bridge", road, "Twyn Rivers Drive over Rouge River\u00d4\u00c7\u00f4 Closed for vehicular use", "bridge"),   # as the city's table has it
+            # these two rest on reading "over" and "under", not on the street-name rule
+            ("Road Bridge", road, "Mill Pond Crossing over rail - Kingston Mi 3", None),
+            ("Road Bridge", road, "Lower Road under Upper Road at Mimico Creek", None),
+            ("Road Bridge", road, "C.N.R.O/H W.OF ISLINGTON 401 EB COLLECTORS", None),
+            ("Road Bridge", road, "DIXON ROAD OVERPASS, EBL EB CORE/COLL + 1 RAMP", None),
+            ("Road Bridge", road, "Bayview Avenue over Don River and Black Creek Drive", "bridge"),
+            ("Pedestrian Bridge", road, "Humber River Recreational Trail over Humber River", None),   # carries no street
+            ("Rail Bridge", road, "Bridge over Mimico Creek", None),
+            ("road bridge", "", "Main Street OVER Some CREEK", "bridge"),
+            (None, None, None, None),
+        ]
+        for use, category, desc, want in cases:
+            self.assertEqual(passages.passage_kind(use, category, desc), want, desc)
+
+    def test_metres_and_nearest(self):
+        self.assertAlmostEqual(passages.metres(43.70, -79.40, 43.701, -79.40), 111.2, places=1)
+        self.assertAlmostEqual(passages.metres(43.70, -79.40, 43.70, -79.401), 111.2 * math.cos(math.radians(43.70)), places=1)
+        some = [(43.71, -79.40, "bridge", "far"), (43.7005, -79.40, "culvert", "near")]
+        d, kind, desc = passages.nearest(43.70, -79.40, some)
+        self.assertEqual((round(d), kind, desc), (56, "culvert", "near"))
+        self.assertEqual(passages.nearest(43.70, -79.40, []), (None, "", ""))
+
+    def data(self, d, shortlisted, structures, head=("STR_USE", "CATEGORY", "LOC_DESC", "geometry")):
+        os.makedirs(os.path.join(d, "raw"), exist_ok=True)
+        with open(os.path.join(d, "shortlist.csv"), "w", newline="") as fh:
+            w = csv.writer(fh)
+            w.writerow(shortlist.OUT)
+            w.writerows(shortlisted)
+        with open(os.path.join(d, "raw", "structures.csv"), "w", newline="") as fh:
+            w = csv.writer(fh)
+            w.writerow(head)
+            w.writerows(structures)
+
+    def test_end_to_end(self):
+        point = lambda lat, lon: json.dumps({"type": "MultiPoint", "coordinates": [[lon, lat]]})
+        listed = [   # rank, name, class, events, recent, years, ravine_m, day_volume, lat, lon, id, city class
+            [1, "A / B", "major arterial", "40", "9", 14, 5, "30000", "43.7000", "-79.4000", "11", "major"],   # 56 m from the culvert
+            [2, "C / D", "major arterial", "10", "2", 9, 5, "", "43.7500", "-79.4000", "12", "minor"],         # 5 km from anything
+            [3, "E / F", "major arterial", "20.5", "2", 9, 5, "", "43.7030", "-79.4000", "13", "minor"],       # 278 m: beyond 150
+            [4, "G / H", "minor arterial", "6", "1", 5, 5, "", "43.7001", "-79.4000", "14", "minor"],          # 44 m
+            [5, "I / J", "minor arterial", "3", "1", 3, 5, "", "43.8000", "-79.4000", "15", "minor"],
+            [6, "K / L", "major arterial", "2", "0", 2, 5, "", "", "", "16", "minor"],                         # no position
+            [7, "Main St / Little Creek", "major arterial", "0.5", "0", 1, 0, "", "43.7005", "-79.4000", "17", "pseudo"],   # the culvert itself
+        ]
+        road = "City Transportation Services"
+        built = [
+            ["Culvert", road, "Main Street over  Little Creek", point(43.7005, -79.4000)],
+            ["Road Bridge", road, "Main Street over rail", point(43.7500, -79.4000)],                  # not a passage
+            ["Road Bridge", road, "Far Road over Big River", point(43.7545, -79.4000)],                # 500 m from C / D
+            ["Road Bridge", road, "Lost Road over Lost River", point(10.0, 10.0)],                     # not in the city
+            ["Road Bridge", road, "Bad Road over Bad River", "{"],
+        ]
+        with tempfile.TemporaryDirectory() as d:
+            self.data(d, listed, built)
+            code, out, err = run(passages, "--boot", "100", "--top", "3", d)
+            self.assertEqual((code, err), (0, ""))
+            self.assertIn("5 structures in the city's file; 2 carry a road over a watercourse or valley (1 culverts, 1 bridges); "
+                          "2 more had no usable point", out)
+            self.assertIn("1 places on the shortlist have no position and were left out", out)
+            self.assertIn("6 places on the shortlist; 3 (50%) have a passage within 150 m, and 58% of the list's events", out)
+            # the culvert's own place is listed, and takes no part in the comparison
+            self.assertIn("compared below: the 5 that are intersections of streets (2 with a passage within 150 m)", out)
+            self.assertRegex(out, r"major arterial\s+1\s+2\s+40\.00\s+15\.25\s+2\.62")
+            self.assertRegex(out, r"minor arterial\s+1\s+1\s+6\.00\s+3\.00\s+2\.00")
+            self.assertIn("the busiest 3: 1 have a passage within 150 m", out)
+            self.assertRegex(out, r"1\s+40\.0\s+56 m  culvert: Main Street over Little Creek   \[A / B\]")
+            self.assertRegex(out, r"2\s+10\.0\s+none  within 500 m   \[C / D\]")
+            self.assertNotIn("* not an intersection", out)        # none among the three shown
+            self.assertIn("[Main St / Little Creek *]", run(passages, "--boot", "100", d)[1])
+            with open(os.path.join(d, "passages.csv"), newline="") as fh:
+                got = list(csv.reader(fh))
+            self.assertEqual(got, [passages.OUT,
+                                   ["1", "A / B", "major arterial", "40", "55.6", "culvert", "Main Street over Little Creek", "11", "major"],
+                                   ["2", "C / D", "major arterial", "10", "", "", "", "12", "minor"],
+                                   ["3", "E / F", "major arterial", "20.5", "278.0", "culvert", "Main Street over Little Creek", "13", "minor"],
+                                   ["4", "G / H", "minor arterial", "6", "44.5", "culvert", "Main Street over Little Creek", "14", "minor"],
+                                   ["5", "I / J", "minor arterial", "3", "", "", "", "15", "minor"],
+                                   ["7", "Main St / Little Creek", "major arterial", "0.5", "0.0", "culvert", "Main Street over Little Creek", "17", "pseudo"]])
+            # a wider circle takes in the third place
+            code, out, _ = run(passages, "--boot", "100", "--within", "300", d)
+            self.assertIn("4 (67%) have a passage within 300 m", out)
+            for bad in (["--within", "0"], ["--within", "900"], ["--within", "nan"], ["--boot", "5"], ["--top", "0"], ["--top"], ["--what"]):
+                self.assertEqual(run(passages, *bad, d)[0], 1, bad)
+            # the city's table without a column we need, no passages at all, and no files
+            self.data(d, listed, [r[:3] for r in built], head=("STR_USE", "CATEGORY", "LOC_DESC"))
+            code, _, err = run(passages, d)
+            self.assertEqual(code, 1)
+            self.assertIn("structures.csv lacks the column(s) geometry", err)
+            self.data(d, listed, built[1:2])
+            self.assertEqual(run(passages, d)[0], 1)
+            self.data(d, [r[:3] + ["many"] + r[4:] for r in listed], built)
+            self.assertEqual(run(passages, d)[0], 1)
+            self.assertEqual(run(passages, os.path.join(d, "missing"))[0], 1)
 
 
 class Fetch(unittest.TestCase):

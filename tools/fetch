@@ -29,6 +29,8 @@ BACKGROUND = [
      "counts_intersections.csv", "csv:total_vehicle"),
     ("traffic-volumes-midblock-vehicle-speed-volume-and-classification-counts", "svc_most_recent_summary_data",
      "counts_midblock.csv", "csv:avg_daily_vol"),
+    # bridges with a span of 3 m or more and culverts with an opening of 3 m or more
+    ("bridge-structure", "bridges-structure - 4326.csv", "structures.csv", "csv:LOC_DESC"),
 ]
 
 

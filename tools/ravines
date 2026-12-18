@@ -5,11 +5,18 @@ Usage: python3 -I tools/ravines [--near M] [--days N] [--from YEAR] [--boot N] [
        (defaults: 100 m, 3 days, 2013, 1000 resamples, data)
 Reads  data/crossings.csv and data/places.csv (from tools/places), data/dead_animals.csv,
        data/raw/ravine.zip (the city's Ravine & Natural Feature Protection areas)
-Writes data/ravines.csv: id, road_class, ravine_m, events   (one row per crossing compared)
+Writes data/ravines.csv: id, road_class, ravine_m, events, city_class
+       (one row per place with two or more names and a street; compared if city_class is major or minor)
 
 The comparison is between street intersections, not between reports: every
-intersection in the city's file that has two or more street names and a street
-reaching it, whether or not anything was ever reported there. Each gets
+intersection in the city's file that the city classes as Major or Minor (streets
+meeting), has two or more street names and a street reaching it, whether or not
+anything was ever reported there. The file lists half as many places again that
+aren't that: where a street meets a trail, a walkway, a lane, a river or a railway,
+or passes over or under something. Hardly anyone names those in a report, and
+there are more of them near ravines, so counting them as intersections with no
+events made ravines look safer than they are (until 2026-12-18 this tool did).
+Each compared intersection gets
   - its distance to the nearest ravine area (0 inside one; capped at 500 m),
   - its events: wildlife reports naming it. As in tools/hotspots, reports less than
     N days apart count once, but here per crossing, not per pair of names, so the
@@ -29,7 +36,7 @@ ratio would wobble with a different draw of crossings. They don't say why it is 
 import collections, csv, math, os, random, sys, zipfile
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))  # -I leaves the script's folder off the path
-from lib import crossing_events, interval, pooled, rate, ratio, read_shp, wildlife_at_intersections  # noqa: E402
+from lib import STREETS, crossing_events, interval, pooled, rate, ratio, read_shp, wildlife_at_intersections  # noqa: E402
 
 LAT0, LON0 = 43.58, -79.64
 M_DEG = 111_200
@@ -163,36 +170,41 @@ def main(argv):
         data = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "data")
     try:
         with open(os.path.join(data, "crossings.csv"), newline="", encoding="utf-8") as fh:
-            crossings = [r for r in csv.DictReader(fh) if int(r["names"]) >= 2 and r["road_class"] in ORDER]
+            listed = [r for r in csv.DictReader(fh) if int(r["names"]) >= 2 and r["road_class"] in ORDER]
+        if any(r["city_class"] is None for r in listed):
+            raise KeyError("crossings.csv has no column city_class: run tools/places again")
         with open(os.path.join(data, "places.csv"), newline="", encoding="utf-8") as fh:
             places = {(r["street_a"], r["street_b"]): r for r in csv.DictReader(fh)}
         reports = wildlife_at_intersections(os.path.join(data, "dead_animals.csv"), opts["--from"])
         areas = Areas([[[xy(lat, lon) for lon, lat in ring] for ring in rings if all(in_city(*p) for p in ring)]
                        for rings in read_shp(os.path.join(data, "raw", "ravine.zip"))])
-        per, lost = events_per_crossing(reports, places, opts["--days"], {c["id"] for c in crossings})
+        per, lost = events_per_crossing(reports, places, opts["--days"], {c["id"] for c in listed})
     except (OSError, ValueError, KeyError, csv.Error, zipfile.BadZipFile) as e:
         print(f"could not read the inputs: {e} (run tools/fetch, tools/extract and tools/places first)", file=sys.stderr)
         return 1
-    if not crossings or not reports or not areas.polys:
-        print("nothing to compare: no crossings, no reports or no ravine areas", file=sys.stderr)
+    if not any(c["city_class"] in STREETS for c in listed) or not reports or not areas.polys:
+        print("nothing to compare: no intersections of streets, no reports or no ravine areas", file=sys.stderr)
         return 1
 
-    rows = []
-    for c in crossings:
+    every = []
+    for c in listed:
         d = areas.distance(*xy(float(c["lat"]), float(c["lon"])))
-        rows.append((c["id"], c["road_class"], d, per.get(c["id"], 0)))
+        every.append((c["id"], c["road_class"], d, per.get(c["id"], 0), c["city_class"]))
+    rows = [r for r in every if r[4] in STREETS]   # the ones compared
     out = os.path.join(data, "ravines.csv")
     with open(out + ".part", "w", newline="", encoding="utf-8") as fh:
         w = csv.writer(fh)
-        w.writerow(["id", "road_class", "ravine_m", "events"])
-        w.writerows((i, c, f"{d:.1f}", f"{n:g}") for i, c, d, n in rows)
+        w.writerow(["id", "road_class", "ravine_m", "events", "city_class"])
+        w.writerows((i, c, f"{d:.1f}", f"{n:g}", city) for i, c, d, n, city in every)
     os.replace(out + ".part", out)
 
     years = sorted({t.year for _, t in reports})
     near_m = opts["--near"]
     total = sum(r[3] for r in rows)
     print(f"{len(rows)} street intersections with two or more names; {total:g} events at them, {years[0]}-{years[-1]}")
-    print(f"not compared: {lost['several']} events at pairs that meet in several places, {lost['none']} at names "
+    print(f"listed but not compared: {len(every) - len(rows)} places the city doesn't class as streets meeting (a street and "
+          f"a trail, a lane, a river, a railway; one street over another), with {sum(r[3] for r in every) - total:g} events")
+    print(f"not placed: {lost['several']} events at pairs that meet in several places, {lost['none']} at names "
           f"the city's file lacks, {lost['elsewhere']} at crossings no street reaches or with one name"
           + (f", {lost['no id']} at places without an id in the city's file" if lost["no id"] else ""))
     n_near = sum(1 for r in rows if r[2] <= near_m)

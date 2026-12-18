@@ -1,15 +1,20 @@
 #!/usr/bin/env python3
-"""Name the places: arterial intersections near a ravine, ranked by dead-wildlife events.
+"""Name the places: where an arterial road meets a ravine, ranked by dead-wildlife events.
 
 Usage: python3 -I tools/shortlist [--top N] [--near M] [--days N] [--from YEAR] [data_dir]
        (defaults: top 25, 100 m, 3 days, 2013, data)
-Reads  data/traffic.csv    the compared intersections with ravine distance and traffic (tools/traffic)
+Reads  data/traffic.csv    the listed places with ravine distance and traffic (tools/traffic)
        data/crossings.csv, data/places.csv (tools/places), data/dead_animals.csv
-Writes data/shortlist.csv: rank, name, road_class, events, recent, years, ravine_m, day_volume, lat, lon, id
+Writes data/shortlist.csv: rank, name, road_class, events, recent, years, ravine_m, day_volume, lat, lon, id, city_class
 
 The earlier tools found three things that go with more events: a big road, many cars,
-a ravine close by. This lists the intersections where they meet: on a major or minor
+a ravine close by. This lists the places where they meet: on a major or minor
 arterial, inside a ravine protection area or within M metres of one. Ranked by events.
+Most are intersections of streets. The rest (marked *; city_class not major or
+minor) are places the city's file lists but doesn't class as that: an arterial over
+a creek or another road, or meeting a trail. Few of those are ever named in a
+report, so they are left out when rates are compared, but the ones that are named
+belong on a list of places to look at.
   events  all events since YEAR (fractions where a divided road shares them)
   recent  those in the last five calendar years of the data
   years   in how many of the years since YEAR there was at least one
@@ -21,10 +26,10 @@ It is a list of places worth a visit, not a measurement of danger.
 import collections, csv, math, os, sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))  # -I leaves the script's folder off the path
-from lib import crossing_events, nice, wildlife_at_intersections  # noqa: E402
+from lib import STREETS, crossing_events, nice, wildlife_at_intersections  # noqa: E402
 
 CLASSES = ("major arterial", "minor arterial")
-OUT = ["rank", "name", "road_class", "events", "recent", "years", "ravine_m", "day_volume", "lat", "lon", "id"]
+OUT = ["rank", "name", "road_class", "events", "recent", "years", "ravine_m", "day_volume", "lat", "lon", "id", "city_class"]
 
 
 def names_for(reports, places, wanted):
@@ -84,7 +89,8 @@ def main(argv):
     try:
         with open(os.path.join(data, "traffic.csv"), newline="", encoding="utf-8") as fh:
             compared = [{"id": r["id"], "cls": r["road_class"], "ravine_m": float(r["ravine_m"]), "listed": float(r["events"]),
-                         "day_volume": float(r["day_volume"]) if r["day_volume"] else None} for r in csv.DictReader(fh)]
+                         "day_volume": float(r["day_volume"]) if r["day_volume"] else None, "city": r["city_class"] or ""}
+                        for r in csv.DictReader(fh)]
         with open(os.path.join(data, "crossings.csv"), newline="", encoding="utf-8") as fh:
             where = {r["id"]: (r["lat"], r["lon"]) for r in csv.DictReader(fh)}
         with open(os.path.join(data, "places.csv"), newline="", encoding="utf-8") as fh:
@@ -131,21 +137,25 @@ def main(argv):
         for n, r in enumerate(ranked, 1):
             lat, lon = where.get(r["id"], ("", ""))
             w.writerow([n, name(r), r["cls"], f"{r['events']:g}", f"{r['recent']:g}", r["years"], f"{r['ravine_m']:.0f}",
-                        "" if r["day_volume"] is None else f"{r['day_volume']:.0f}", lat, lon, r["id"]])
+                        "" if r["day_volume"] is None else f"{r['day_volume']:.0f}", lat, lon, r["id"], r["city"]])
     os.replace(out + ".part", out)
 
     top = ranked[:opts["--top"]]
     in_list = sum(r["events"] for r in ranked)
-    print(f"{len(ranked)} arterial intersections within {opts['--near']:g} m of a ravine area "
-          f"({len(ranked) / len(compared):.1%} of the {len(compared)} compared) have {amount(in_list)} events, "
+    streets = sum(1 for r in ranked if r["city"] in STREETS)
+    print(f"{len(ranked)} places on an arterial within {opts['--near']:g} m of a ravine area "
+          f"({len(ranked) / len(compared):.1%} of the {len(compared)} listed) have {amount(in_list)} events, "
           f"{in_list / ours:.1%} of all, {first}-{last}")
+    print(f"{streets} of them are intersections of streets, with {amount(sum(r['events'] for r in ranked if r['city'] in STREETS))} of those events")
     print(f"the busiest {len(top)} of them have {amount(sum(r['events'] for r in top))}\n")
     print(f"{'':>3s} {'events':>6s} {'since':>6s} {'years':>6s} {'ravine':>7s} {'vehicles':>9s}")
     print(f"{'':>3s} {'':>6s} {last - 4:>6d} {'of ' + str(len(years)):>6s} {'m':>7s} {'a day':>9s}  intersection")
     for n, r in enumerate(top, 1):
         vol = "" if r["day_volume"] is None else f"{r['day_volume']:.0f}"
         print(f"{n:3d} {r['events']:6.1f} {r['recent']:6.1f} {r['years']:6d} {r['ravine_m']:7.0f} {vol:>9s}  "
-              f"{name(r)} ({r['cls'].split()[0]})")
+              f"{name(r)} ({r['cls'].split()[0]}){'' if r['city'] in STREETS else ' *'}")
+    if any(r["city"] not in STREETS for r in top):
+        print("\n* not an intersection of streets in the city's file: an arterial over a creek or another road, or meeting a trail")
     print("\nwrote", out)
     return 0
 

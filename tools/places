@@ -6,8 +6,13 @@ Reads  data/dead_animals.csv         every pair of streets a report names
        data/raw/intersections.csv    the city's intersection file (names and coordinates)
        data/raw/centreline.csv       the city's street file (what kind of line each is)
 Writes data/places.csv: street_a, street_b, match, kind, lat, lon, spread_m, candidates, ids
-       data/crossings.csv: id, lat, lon, road_class, names   (every intersection in the
-                           city's file, reported or not: what tools/ravines compares against)
+       data/crossings.csv: id, lat, lon, road_class, names, city_class   (every intersection
+                           in the city's file, reported or not: what tools/ravines compares against)
+
+`city_class` is the city's own class for the intersection, shortened: major or minor
+where streets meet; lesser, pseudo, cul de sac, interchange or statistical for the
+rest (going by their names: where a street meets a trail, a walkway, a lane, a river
+or a railway, passes over or under something, or ends). Empty if the file gives none.
 
 A pair is looked up by its two street names. `match` says how that went:
   one      the two streets meet in exactly one place
@@ -26,12 +31,19 @@ where two park trails cross was not hit by a car.
 import collections, csv, itertools, json, math, os, sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))  # -I leaves the script's folder off the path
-from lib import CLASSES, RANK  # noqa: E402
+from lib import STREETS, CLASSES, RANK  # noqa: E402
 
 ROADS = set(RANK)
 NEAR_M = 150
 OUT = ["street_a", "street_b", "match", "kind", "lat", "lon", "spread_m", "candidates", "ids"]
-CROSSINGS = ["id", "lat", "lon", "road_class", "names"]
+CROSSINGS = ["id", "lat", "lon", "road_class", "names", "city_class"]
+CITY = {"major": "major", "minor": "minor", "lesser": "lesser", "pseudo intersection": "pseudo", "cul de sac": "cul de sac",
+        "expressway interchange": "interchange", "statistical": "statistical"}
+
+
+def city_class(desc):
+    """"Minor-Single Level" -> "minor"; "" for a class this doesn't know."""
+    return CITY.get((desc or "").split("-")[0].strip().lower(), "")
 # Roughly the city, with room to spare: anything outside is a broken coordinate.
 LAT, LON = (43.4, 44.0), (-79.9, -78.9)
 
@@ -60,7 +72,7 @@ def touching(centreline_rows):
 
 def index(intersection_rows, lines):
     """{(name, name): [(lat, lon, is_road, id), ...]} for every pair of names meeting at a
-    point, the number of rows skipped, and {id: [lat, lon, road_class, number of names]}."""
+    point, the number of rows skipped, and {id: [lat, lon, road_class, number of names, city class]}."""
     out = collections.defaultdict(dict)
     crossings = {}
     skipped = 0
@@ -79,10 +91,14 @@ def index(intersection_rows, lines):
         ident = r.get("INTERSECTION_ID") or ""
         kinds = lines.get(ident, set())
         road = bool(kinds & ROADS)
+        city = city_class(r.get("CLASSIFICATION_DESC"))
         if ident and ident not in crossings:  # listed once per level: keep it once
-            crossings[ident] = [points[0][0], points[0][1], CLASSES[max((RANK.get(k, 0) for k in kinds), default=0)], len(names)]
-        elif ident:                           # with the most names any of its levels has
+            crossings[ident] = [points[0][0], points[0][1], CLASSES[max((RANK.get(k, 0) for k in kinds), default=0)], len(names), city]
+        elif ident:                           # with the most names any of its levels has,
             crossings[ident][3] = max(crossings[ident][3], len(names))
+            was = crossings[ident][4]         # and as a meeting of streets if any level says so
+            if (city in STREETS and was not in STREETS) or not was:
+                crossings[ident][4] = city
         for pair in itertools.combinations(names, 2):
             for point in points:
                 was = out[pair].get(point)
@@ -150,8 +166,8 @@ def main(argv):
     with open(all_out + ".part", "w", newline="", encoding="utf-8") as fh:
         w = csv.writer(fh)
         w.writerow(CROSSINGS)
-        for ident, (lat, lon, cls, n) in sorted(crossings.items()):
-            w.writerow([ident, f"{lat:.6f}", f"{lon:.6f}", cls, n])
+        for ident, (lat, lon, cls, n, city) in sorted(crossings.items()):
+            w.writerow([ident, f"{lat:.6f}", f"{lon:.6f}", cls, n, city])
     os.replace(all_out + ".part", all_out)
     total = sum(reports.values()) or 1
     print(f"{len(idx)} pairs of names in the city's file ({skipped} rows without usable coordinates)")
