@@ -44,6 +44,12 @@ These are reports, not deaths: the data has no species and no cause of death.
 What the published research says about fences and crossings, and what it means for
 choosing places, is in [RESEARCH.md](RESEARCH.md).
 
+- **Where a fence could go.** An intersection can't be fenced, so we ranked the stretches
+  of arterial road between gaps (side streets, lanes, trails) that run along a ravine.
+  The ranking holds from one half of the years to the other. Several of the busiest have
+  no addresses along them and a bridge or culvert underneath, such as Martin Grove Rd
+  over the Humber and Bathurst St over the Don. FINDINGS.md has the list and its limits.
+
 ## About this project
 
 A small volunteer project with two leads: the owner of this repository, who wants

@@ -1,0 +1,500 @@
+#!/usr/bin/env python3
+"""Rank stretches of arterial road where a fence could keep animals off the road.
+
+Usage: python3 -I tools/stretches [--min M] [--near M] [--share F] [--days N] [--from YEAR] [--to YEAR] [--top N] [data_dir]
+       (defaults: 250 m, 100 m, 0.5, 3 days, 2013, 2025, top 25)
+Reads  data/raw/centreline.csv and data/raw/intersections.csv (the city's street network),
+       data/crossings.csv and data/places.csv (tools/places), data/dead_animals.csv,
+       data/raw/ravine.zip (ravine areas), data/raw/structures.csv (bridges and culverts)
+Writes data/stretches.csv: rank, street, from, to, length_m, events, per_year, per_km_year,
+       mid_events, years, ravine_share, address_share, passage, lat, lon, ids
+
+Why stretches. The research (RESEARCH.md) says fences are what reduces road deaths,
+that deaths move to where a fence stops, and that short fences do poorly. An
+intersection can't be fenced at all: the cross street is a gap. So the unit here is a
+stretch: a run of one arterial street (the city's Major or Minor Arterial) between two
+gaps, where a fence could run unbroken.
+  - A gap is a place where another street, a lane, a ramp, a trail or a walkway joins at
+    the same level. Lines that only pass over or under (the city's "Pseudo Intersection
+    - Overpass/Underpass"), and rivers, creeks, railways and hydro lines, are not gaps.
+    Where the street ends, or its carriageways split or join, the stretch ends too.
+  - Driveways aren't in the city's file. Addresses are: address_share is the share of
+    the stretch's length with street addresses on either side (houses, shops, their
+    driveways). The lower, the more of it a fence could close.
+
+Events. Reports name an intersection, so each event at a place is shared equally among
+the arterial segments that meet there, and a stretch collects its segments' shares: a
+part of the events at its two ends (where it meets a gap), and all of those named at
+places inside it (a bridge over a creek, a trail passing under). Deaths at the corner
+itself can't be fenced, and a report doesn't say whether the animal lay at the corner or
+along the road. mid_events counts the events named at places inside the stretch (not at
+its ends): those lay along the road, not at a corner. Where two arterials cross on
+different levels, such an event is shared between both, since the report doesn't say
+which road the animal was on.
+  per_km_year  events a year per km of stretch: what a fence of that length is up against
+  years        in how many of the years an event fell to it
+  ravine_share share of its length within --near m of a ravine area (every 25 m)
+  passage      a bridge or culvert carrying it over a watercourse or valley (tools/passages'
+               list): within 60 m and carrying the same street ("Bathurst Street over Don
+               River"; the name before "over"), or within 15 m whatever it says. A way under for animals a fence turns aside.
+
+Ranked: stretches at least --min m long and with at least --share of their length near a
+ravine, by per_km_year. Then the same ranking is made twice more, from alternate years
+(no report in both halves), to see whether the order holds.
+
+What this can't say: how many animals a fence would save (nobody has measured that for
+these animals), what a fence would cost here, or who owns the land on either side.
+"""
+import collections, csv, datetime, importlib.machinery, importlib.util, json, math, os, re, sys, zipfile
+
+sys.dont_write_bytecode = True   # loading the sibling tools must not leave tools/__pycache__
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)        # -I leaves the script's folder off the path
+from lib import crossing_events, nice, read_shp, wildlife_at_intersections  # noqa: E402
+
+
+def sibling(name):
+    loader = importlib.machinery.SourceFileLoader(name, os.path.join(HERE, name))
+    spec = importlib.util.spec_from_loader(name, loader)
+    mod = importlib.util.module_from_spec(spec)
+    loader.exec_module(mod)
+    return mod
+
+
+ravines, passages = sibling("ravines"), sibling("passages")
+
+ARTERIAL = {"Major Arterial", "Minor Arterial"}
+# Lines that leave a gap in a fence where they join the street at the same level.
+JOINS = {"Expressway", "Expressway Ramp", "Major Arterial", "Major Arterial Ramp", "Minor Arterial", "Minor Arterial Ramp",
+         "Collector", "Collector Ramp", "Local", "Laneway", "Access Road", "Other Ramp", "Busway", "Pending", "Trail", "Walkway"}
+APART = {"SEUML"}        # the city's Pseudo Intersection - Overpass/Underpass: one line over the other
+STEP = 25.0              # metres between the points where the distance to a ravine is measured
+PASSAGE_M = 60.0         # a bridge or culvert named for the street, this close, is on it
+ON_M = 15.0              # one this close is on it whatever its description says
+MIN_YEAR, MAX_YEAR = 2010, 2100
+OUT = ["rank", "street", "from", "to", "length_m", "events", "per_year", "per_km_year", "mid_events", "years",
+       "ravine_share", "address_share", "passage", "lat", "lon", "ids"]
+
+
+def read_network(path):
+    """(arterial segments {id: {name, base, a, b, parts, xys, addr, len}}, {node: [(id, kind, name)]}
+    with an entry for every end of every line (a loop's two ends both), number of arterial
+    rows left out for want of ends or a usable shape, Counter {node: ends of arterial lines
+    there, usable or not}). A shape is kept as the parts the file gives, and split where a
+    point is unusable, never joined across a gap: the file's parts aren't promised to touch."""
+    segs, ends, lost, arterial_ends = {}, collections.defaultdict(list), 0, collections.Counter()
+    csv.field_size_limit(256 * 1024 * 1024)
+    with open(path, newline="", encoding="utf-8") as fh:
+        rows = csv.DictReader(fh)
+        need = {"CENTRELINE_ID", "LINEAR_NAME_FULL", "LINEAR_NAME", "FROM_INTERSECTION_ID", "TO_INTERSECTION_ID",
+                "FEATURE_CODE_DESC", "ADDRESS_L", "ADDRESS_R", "geometry"}
+        missing = need - set(rows.fieldnames or [])
+        if missing:
+            raise ValueError(f"{os.path.basename(path)} lacks the column(s) {', '.join(sorted(missing))}")
+        for r in rows:
+            ident, kind, name = r["CENTRELINE_ID"], r["FEATURE_CODE_DESC"], r["LINEAR_NAME_FULL"] or ""
+            a, b = r["FROM_INTERSECTION_ID"], r["TO_INTERSECTION_ID"]
+            # every line counts at every end it has, also one with an end missing or a
+            # broken shape: what joins the street there is a gap all the same
+            for node in (a, b):
+                if node:
+                    ends[node].append((ident, kind, name))
+                    if kind in ARTERIAL:
+                        arterial_ends[node] += 1
+            if kind not in ARTERIAL:
+                continue
+            if not ident or not a or not b:
+                lost += 1
+                continue
+            try:
+                lines = json.loads(r["geometry"])["coordinates"]
+                parts = [[(float(c[1]), float(c[0])) for c in line] for line in lines]
+            except (ValueError, KeyError, IndexError, TypeError):
+                parts = []
+            parts = [run for part in parts for run in usable_runs(part)]
+            if not parts:
+                lost += 1
+                continue
+            xys = [[ravines.xy(*p) for p in part] for part in parts]
+            length = sum(math.dist(xy[i], xy[i + 1]) for xy in xys for i in range(len(xy) - 1))
+            addr = any((r[k] or "None").strip() not in ("", "None") for k in ("ADDRESS_L", "ADDRESS_R"))
+            segs[ident] = {"name": name, "base": r["LINEAR_NAME"] or "", "a": a, "b": b, "parts": parts, "xys": xys,
+                           "addr": addr, "len": length}
+    return segs, ends, lost, arterial_ends
+
+
+def usable_runs(part):
+    """The runs of two or more usable points in a part, split where a point is unusable."""
+    runs, run = [], []
+    for p in part:
+        if ravines.in_city(p[1], p[0]):
+            run.append(p)
+        else:
+            runs.append(run)
+            run = []
+    runs.append(run)
+    return [r for r in runs if len(r) >= 2]
+
+
+def read_levels(path):
+    """({intersection id: the city's classification code}, {intersection id: (lat, lon)}),
+    from the first row of an id (its levels share both)."""
+    levels, where = {}, {}
+    with open(path, newline="", encoding="utf-8") as fh:
+        rows = csv.DictReader(fh)
+        if not {"INTERSECTION_ID", "CLASSIFICATION"} <= set(rows.fieldnames or []):
+            raise ValueError(f"{os.path.basename(path)} lacks INTERSECTION_ID or CLASSIFICATION")
+        for r in rows:
+            ident = r["INTERSECTION_ID"]
+            levels.setdefault(ident, r["CLASSIFICATION"])
+            if ident not in where:
+                try:
+                    c = json.loads(r.get("geometry") or "")["coordinates"]
+                    lon, lat = (c[0] if isinstance(c[0], list) else c)[:2]
+                    lon, lat = float(lon), float(lat)
+                except (ValueError, KeyError, IndexError, TypeError):
+                    continue
+                if ravines.in_city(lon, lat):
+                    where[ident] = (lat, lon)
+    return levels, where
+
+
+def gap(node, name, segs, ends, levels):
+    """True if a fence along the street `name` must stop at `node`."""
+    same = [i for i, _, n in ends[node] if n == name and i in segs]
+    if len(same) != 2:
+        return True              # the street ends, forks, or its carriageways split or join here
+    if levels.get(node) in APART:
+        return False             # whatever crosses here passes over or under
+    # anything else that joins here leaves a gap, whatever its name (a ramp or a lane may
+    # carry the street's own name)
+    return any(kind in JOINS and i not in same for i, kind, _ in ends[node])
+
+
+def stretches(segs, ends, levels):
+    """[(segment ids in order, first node, last node)]: each arterial segment in exactly one."""
+    seen, out = set(), []
+    for start in sorted(segs):
+        if start in seen:
+            continue
+        seen.add(start)
+        name, run, tips = segs[start]["name"], collections.deque([start]), {}
+        for side in ("a", "b"):
+            cur, node = start, segs[start][side]
+            while not gap(node, name, segs, ends, levels):
+                nxt = [i for i, _, n in ends[node] if n == name and i in segs and i != cur]
+                if len(nxt) != 1 or nxt[0] in seen:
+                    break        # round a loop and back
+                cur = nxt[0]
+                seen.add(cur)
+                run.append(cur) if side == "b" else run.appendleft(cur)
+                node = segs[cur]["b"] if segs[cur]["a"] == node else segs[cur]["a"]
+            tips[side] = node
+        out.append((list(run), tips["a"], tips["b"]))
+    return out
+
+
+def near_share(ids, segs, areas, near):
+    """Share of the stretch's length within `near` m of a ravine area, measured every STEP m."""
+    close = total = 0.0
+    for xy in (xy for i in ids for xy in segs[i]["xys"]):
+        for (x1, y1), (x2, y2) in zip(xy, xy[1:]):
+            d = math.hypot(x2 - x1, y2 - y1)
+            k = max(1, math.ceil(d / STEP))
+            for j in range(k):
+                x, y = x1 + (x2 - x1) * (j + 0.5) / k, y1 + (y2 - y1) * (j + 0.5) / k
+                total += d / k
+                if areas.distance(x, y) <= near:
+                    close += d / k
+    return close / total if total else 0.0
+
+
+def to_line(px, py, xy):
+    """Metres from a point to a polyline."""
+    best = math.inf
+    for (ax, ay), (bx, by) in zip(xy, xy[1:]):
+        dx, dy = bx - ax, by - ay
+        t = 0.0 if dx == dy == 0 else max(0.0, min(1.0, ((px - ax) * dx + (py - ay) * dy) / (dx * dx + dy * dy)))
+        best = min(best, math.hypot(px - ax - t * dx, py - ay - t * dy))
+    return best
+
+
+def plain(text):
+    return " ".join(text.replace(".", " ").replace("'", "").upper().split())
+
+
+def passage_on(ids, segs, found):
+    """The nearest bridge or culvert on the stretch, as "kind: description", or "". On it
+    means within PASSAGE_M and named for the street ("Bathurst Street over Don River" for
+    Bathurst St), or within ON_M whatever it says: proximity alone could pick a bridge
+    on a road running alongside."""
+    base = plain(segs[ids[0]]["base"])
+    best = (math.inf, "")
+    for x, y, kind, desc in found:
+        carried = re.split(r"\bover\b", desc, maxsplit=1, flags=re.I)[0]   # not the creek or valley it crosses
+        named = bool(base) and f" {base} " in f" {plain(carried)} "
+        reach = PASSAGE_M if named else ON_M
+        for xy in (xy for i in ids for xy in segs[i]["xys"]):
+            d = to_line(x, y, xy)
+            if d <= reach and d < best[0]:
+                best = (d, f"{kind}: {desc}")
+    return best[1]
+
+
+def chain(parts, at):
+    """The parts in the order a walk from `at` meets them, each turned to start at the end
+    nearer to where the walk is (the file draws segments, and their parts, either way)."""
+    left, out, here = list(parts), [], ravines.xy(*at)
+    while left:
+        best = None
+        for k, p in enumerate(left):
+            for flip, end in ((False, p[0]), (True, p[-1])):
+                d = math.dist(here, ravines.xy(*end))
+                if best is None or d < best[0]:
+                    best = (d, k, flip)
+        _, k, flip = best
+        p = left.pop(k)
+        out.append(p[::-1] if flip else p)
+        here = ravines.xy(*out[-1][-1])
+    return out
+
+
+def oriented(ids, start, segs, where):
+    """The stretch's shape as parts of (lat, lon) in the order it runs from its tip `start`.
+    Walked from the tip's position if the file gives it, else as the first segment is drawn."""
+    node, out, at = start, [], where.get(start)
+    for i in ids:
+        s = segs[i]
+        forward = s["a"] == node
+        if at is None:
+            parts = s["parts"] if forward else [p[::-1] for p in reversed(s["parts"])]
+        else:
+            parts = chain(s["parts"], at)
+        out += parts
+        at = out[-1][-1]
+        node = s["b"] if forward else s["a"]
+    return out
+
+
+def midpoint(ids, start, segs, where):
+    """(lat, lon) half way along the stretch."""
+    parts = oriented(ids, start, segs, where)
+    half = sum(segs[i]["len"] for i in ids) / 2
+    for pts in parts:
+        xy = [ravines.xy(*p) for p in pts]
+        for k in range(len(xy) - 1):
+            d = math.dist(xy[k], xy[k + 1])
+            if half <= d:
+                t = half / d if d else 0.0
+                return pts[k][0] + t * (pts[k + 1][0] - pts[k][0]), pts[k][1] + t * (pts[k + 1][1] - pts[k][1])
+            half -= d
+    return parts[-1][-1]
+
+
+def ends_of(a, b, name, segs, ends, levels):
+    """(the stretch's tips, whether it is a ring with no gap at all). A ring with no gap
+    stops where the walk round it came back, which is no gap and no tip."""
+    closed = a == b and not gap(a, name, segs, ends, levels)
+    return (set() if closed else {a, b}), closed
+
+
+def joining(node, name, segs, ends):
+    """What the stretch meets at one of its ends, for its label."""
+    names = sorted({n for _, kind, n in ends[node] if kind in JOINS and n and n != name})
+    if names:
+        return " & ".join(nice(n) for n in names[:2]) + (" & more" if len(names) > 2 else "")
+    if len([i for i, _, n in ends[node] if n == name and i in segs]) > 2:
+        return "(its carriageways split)"
+    same = sorted({kind for i, kind, n in ends[node] if n == name and i not in segs and kind in JOINS})
+    if same:
+        return f"(it goes on as a {same[0].lower()})"
+    if any(kind in JOINS for i, kind, n in ends[node] if n != name):
+        return "(an unnamed lane or path)"
+    return "(street ends)"
+
+
+def shares(ids, tips, segs, arms, at):
+    """([(event time, share)] of the stretch: from each place it touches, its segments' part;
+    the part named at places inside it, not at its tips)."""
+    mine = collections.Counter()
+    for i in ids:
+        mine[segs[i]["a"]] += 1
+        mine[segs[i]["b"]] += 1
+    got, inside = [], 0.0
+    for node, n in mine.items():
+        part = n / arms[node]
+        for t, s in at.get(node, ()):
+            got.append((t, s * part))
+            if n == 2 and node not in tips:   # inside it (a ring road's one gap is a tip, though both its ends meet there)
+                inside += s * part
+    return got, inside
+
+
+def ranks(values):
+    """Ranks 1..n, ties sharing their average."""
+    order = sorted(range(len(values)), key=lambda i: values[i])
+    out = [0.0] * len(values)
+    i = 0
+    while i < len(order):
+        j = i
+        while j + 1 < len(order) and values[order[j + 1]] == values[order[i]]:
+            j += 1
+        for k in range(i, j + 1):
+            out[order[k]] = (i + j) / 2 + 1
+        i = j + 1
+    return out
+
+
+def spearman(x, y):
+    if len(x) < 3:
+        return float("nan")
+    rx, ry = ranks(x), ranks(y)
+    mx, my = sum(rx) / len(rx), sum(ry) / len(ry)
+    sxy = sum((a - mx) * (b - my) for a, b in zip(rx, ry))
+    sx = math.sqrt(sum((a - mx) ** 2 for a in rx))
+    sy = math.sqrt(sum((b - my) ** 2 for b in ry))
+    return sxy / (sx * sy) if sx and sy else float("nan")
+
+
+def top(rows, key, n):
+    """The ids of the n highest by key, and any tied with the last of them; never one with
+    nothing (a cut at zero would take in every stretch without an event)."""
+    got = sorted((r for r in rows if r[key] > 0), key=lambda r: -r[key])
+    if len(got) > n:
+        cut = got[n - 1][key]
+        got = [r for r in got if r[key] >= cut]
+    return {r["key"] for r in got}
+
+
+def stability(cands, n):
+    """One line on whether the order holds from alternate years."""
+    if len(cands) < 3:
+        return f"too few ranked stretches ({len(cands)}) to compare alternate years"
+    rho = spearman([r["odd"] for r in cands], [r["even"] for r in cands])
+    if math.isnan(rho):
+        return "the alternate years can't be compared: one half has no spread among the ranked stretches (a single year?)"
+    both = top(cands, "odd", n) & top(cands, "even", n)
+    return (f"from alternate years (no report in both): rank correlation {rho:.2f}; "
+            f"{len(both)} stretches are in the top {n} of both halves")
+
+
+def amount(x, places=1):
+    return f"{x:.{places}f}".rstrip("0").rstrip(".") if x else "0"
+
+
+def main(argv):
+    opts = {"--min": 250.0, "--near": 100.0, "--share": 0.5, "--days": 3.0, "--from": 2013, "--to": 2025, "--top": 25}
+    args = argv[1:]
+    data = None
+    while args:
+        a = args.pop(0)
+        if a in opts:
+            if not args:
+                print(f"{a} needs a value", file=sys.stderr)
+                return 1
+            try:
+                opts[a] = float(args.pop(0)) if a in ("--min", "--near", "--share", "--days") else int(args.pop(0))
+            except ValueError:
+                print(f"{a} needs a number", file=sys.stderr)
+                return 1
+        elif data is None and not a.startswith("-"):
+            data = a
+        else:
+            print(__doc__, file=sys.stderr)
+            return 1
+    o = opts
+    if not (math.isfinite(o["--min"]) and 0 <= o["--min"] <= 5000 and math.isfinite(o["--near"]) and 0 < o["--near"] < ravines.CAP
+            and math.isfinite(o["--share"]) and 0 <= o["--share"] <= 1 and math.isfinite(o["--days"]) and 0 <= o["--days"] <= 365
+            and MIN_YEAR <= o["--from"] <= o["--to"] <= MAX_YEAR and 1 <= o["--top"] <= 1000):
+        print(f"--min between 0 and 5000 m, --near between 0 and {ravines.CAP:g} m, --share between 0 and 1, "
+              f"--days between 0 and 365, years between {MIN_YEAR} and {MAX_YEAR} (--from no later than --to), "
+              "--top between 1 and 1000", file=sys.stderr)
+        return 1
+    if data is None:
+        data = os.path.join(HERE, "..", "data")
+    first, last = o["--from"], o["--to"]
+    try:
+        segs, ends, lost, arms = read_network(os.path.join(data, "raw", "centreline.csv"))
+        levels, where = read_levels(os.path.join(data, "raw", "intersections.csv"))
+        with open(os.path.join(data, "crossings.csv"), newline="", encoding="utf-8") as fh:
+            listed = {r["id"] for r in csv.DictReader(fh)}
+        with open(os.path.join(data, "places.csv"), newline="", encoding="utf-8") as fh:
+            places = {(r["street_a"], r["street_b"]): r for r in csv.DictReader(fh)}
+        reports = wildlife_at_intersections(os.path.join(data, "dead_animals.csv"), first, last)
+        at, _ = crossing_events(reports, places, o["--days"], listed)
+        areas = ravines.Areas([[[ravines.xy(lat, lon) for lon, lat in ring] for ring in rings
+                                if all(ravines.in_city(*p) for p in ring)]
+                               for rings in read_shp(os.path.join(data, "raw", "ravine.zip"))])
+        found, _, _ = passages.read_structures(os.path.join(data, "raw", "structures.csv"))
+    except (OSError, ValueError, KeyError, csv.Error, zipfile.BadZipFile) as e:
+        print(f"could not read the inputs: {e} (run tools/fetch, tools/extract and tools/places first)", file=sys.stderr)
+        return 1
+    if not segs or not areas.polys:
+        print("nothing to rank: no arterial streets or no ravine areas", file=sys.stderr)
+        return 1
+
+    found = [(*ravines.xy(lat, lon), kind, desc) for lat, lon, kind, desc in found]
+    # an event is shared among the ends of every arterial line at its place, a broken one too
+    years = last - first + 1
+    rows = []
+    for ids, a, b in stretches(segs, ends, levels):
+        name = segs[ids[0]]["name"]
+        length = sum(segs[i]["len"] for i in ids)
+        tips, closed = ends_of(a, b, name, segs, ends, levels)
+        got, inside = shares(ids, tips, segs, arms, at)
+        events = sum(s for _, s in got)
+        row = {"key": ids[0], "ids": ids, "start": a, "street": nice(name),
+               "from": "(a ring with no gap)" if closed else joining(a, name, segs, ends),
+               "to": "(a ring with no gap)" if closed else joining(b, name, segs, ends),
+               "length": length, "events": events, "inside": inside,
+               "per_km_year": events / years / (length / 1000) if length else 0.0,
+               "odd": sum(s for t, s in got if t.year % 2) / (length / 1000) if length else 0.0,
+               "even": sum(s for t, s in got if not t.year % 2) / (length / 1000) if length else 0.0,
+               "years": len({t.year for t, s in got if s > 0}),
+               "addr": sum(segs[i]["len"] for i in ids if segs[i]["addr"]) / length if length else 0.0}
+        row["cand"] = length >= o["--min"]
+        if row["cand"]:   # the slow measures only where they can matter
+            row["ravine"] = near_share(ids, segs, areas, o["--near"])
+            row["cand"] = row["ravine"] >= o["--share"]
+        rows.append(row)
+    cands = sorted((r for r in rows if r["cand"]), key=lambda r: (-r["per_km_year"], r["key"]))
+    for n, r in enumerate(cands, 1):
+        r["rank"] = n
+        r["passage"] = passage_on(r["ids"], segs, found)
+    placed = sum(s for v in at.values() for _, s in v)
+    on_art = sum(r["events"] for r in rows)
+    long_enough = sum(r["length"] >= o["--min"] for r in rows)
+
+    out = os.path.join(data, "stretches.csv")
+    with open(out + ".part", "w", newline="", encoding="utf-8") as fh:
+        w = csv.writer(fh)
+        w.writerow(OUT)
+        for r in sorted(rows, key=lambda r: (r.get("rank", math.inf), -r["per_km_year"], r["key"])):
+            lat, lon = midpoint(r["ids"], r["start"], segs, where)
+            w.writerow([r.get("rank", ""), r["street"], r["from"], r["to"], f"{r['length']:.0f}", amount(r["events"], 2),
+                        amount(r["events"] / years, 2), amount(r["per_km_year"], 2), amount(r["inside"], 2), r["years"],
+                        f"{r['ravine']:.2f}" if "ravine" in r else "", f"{r['addr']:.2f}", r.get("passage", ""),
+                        f"{lat:.6f}", f"{lon:.6f}", " ".join(r["ids"])])
+    os.replace(out + ".part", out)
+
+    print(f"{len(segs)} arterial segments in the city's file" + (f" ({lost} more left out: no ends or no usable shape)" if lost else "")
+          + f", in {len(rows)} stretches between gaps")
+    print(f"{amount(on_art)} of the {amount(placed)} placed events {first}-{last} fall to arterial stretches")
+    print(f"ranked: {len(cands)} stretches at least {o['--min']:g} m long with at least {o['--share']:.0%} of their length "
+          f"within {o['--near']:g} m of a ravine area (of {long_enough} at least that long)")
+    n = o["--top"]
+    print(stability(cands, n))
+    if cands:
+        print(f"\n{'rank':>4s} {'per km':>7s} {'a year':>7s} {'inside':>7s} {'years':>6s} {'length':>7s} {'ravine':>7s} {'addresses':>10s}   stretch")
+        for r in cands[:n]:
+            print(f"{r['rank']:4d} {r['per_km_year']:7.2f} {r['events'] / years:7.2f} {amount(r['inside']):>7s} {r['years']:6d} "
+                  f"{r['length']:6.0f}m {r['ravine']:7.0%} {r['addr']:10.0%}   {r['street']}: {r['from']} to {r['to']}"
+                  + (f"   [{r['passage']}]" if r["passage"] else ""))
+        print("\nper km: events a year per km; a year: events a year; inside: events named at places inside the stretch, "
+              f"{first}-{last}")
+    print("\nwrote", out)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

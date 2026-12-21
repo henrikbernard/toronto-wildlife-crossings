@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Tests for the tools. Run: python3 -I test/test_tools.py"""
-import contextlib, csv, datetime, importlib.machinery, importlib.util, io, json, math, os, statistics, struct, sys, tempfile, unittest, zipfile
+import collections, contextlib, csv, datetime, importlib.machinery, importlib.util, io, json, math, os, statistics, struct, sys, tempfile, unittest, zipfile
 
 sys.dont_write_bytecode = True  # loading tools/extract would otherwise leave tools/__pycache__
 
@@ -15,8 +15,8 @@ def load(name):
     return mod
 
 
-extract, hotspots, places, mapper, fetch, ravines, traffic, shortlist, passages, seasons = (
-    load(n) for n in ("extract", "hotspots", "places", "map", "fetch", "ravines", "traffic", "shortlist", "passages", "seasons"))
+extract, hotspots, places, mapper, fetch, ravines, traffic, shortlist, passages, seasons, stretches = (
+    load(n) for n in ("extract", "hotspots", "places", "map", "fetch", "ravines", "traffic", "shortlist", "passages", "seasons", "stretches"))
 HEAD = ",".join(extract.HEADER) + "\r\n"
 
 
@@ -997,6 +997,246 @@ class Seasons(unittest.TestCase):
         self.assertFalse(seasons.above(1 + 1e-12))
         self.assertTrue(seasons.above(1.01))
         self.assertTrue(seasons.above(float("inf")))
+
+
+class Stretches(unittest.TestCase):
+    def test_ranks_spearman_top(self):
+        self.assertEqual(stretches.ranks([3, 1, 2, 2]), [4.0, 1.0, 2.5, 2.5])
+        self.assertAlmostEqual(stretches.spearman([1, 2, 3, 4], [10, 20, 30, 40]), 1.0)
+        self.assertAlmostEqual(stretches.spearman([1, 2, 3, 4], [4, 3, 2, 1]), -1.0)
+        self.assertTrue(math.isnan(stretches.spearman([1, 2], [1, 2])))          # too few
+        self.assertTrue(math.isnan(stretches.spearman([1, 1, 1], [1, 2, 3])))    # no spread
+        rows = [{"key": k, "v": v} for k, v in (("a", 5), ("b", 3), ("c", 3), ("d", 1))]
+        self.assertEqual(stretches.top(rows, "v", 2), {"a", "b", "c"})            # a tie at the cut stays in
+        self.assertEqual(stretches.top(rows, "v", 9), {"a", "b", "c", "d"})
+        rows += [{"key": k, "v": 0} for k in "xyz"]
+        self.assertEqual(stretches.top(rows, "v", 9), {"a", "b", "c", "d"})        # nothing isn't a place in the top
+
+    def test_a_ring_road_without_gaps_ends(self):
+        seg = lambda a, b: {"name": "RING RD", "a": a, "b": b, "pts": [], "xy": [], "addr": False, "len": 100.0}
+        segs = {"1": seg("A", "B"), "2": seg("B", "C"), "3": seg("C", "A")}
+        ends = collections.defaultdict(list)
+        for i, s in segs.items():
+            ends[s["a"]].append((i, "Major Arterial", "RING RD"))
+            ends[s["b"]].append((i, "Major Arterial", "RING RD"))
+        got = stretches.stretches(segs, ends, {})
+        self.assertEqual(len(got), 1)
+        self.assertEqual(sorted(got[0][0]), ["1", "2", "3"])
+
+    def test_gaps(self):
+        segs = {"1": {"name": "MAIN ST"}, "2": {"name": "MAIN ST"}, "3": {"name": "MAIN ST"}}
+        ends = {"n": [("1", "Major Arterial", "MAIN ST"), ("2", "Major Arterial", "MAIN ST")]}
+        self.assertFalse(stretches.gap("n", "MAIN ST", segs, ends, {}))
+        for kind in ("Local", "Laneway", "Trail", "Walkway", "Expressway Ramp"):
+            ends["n"].append(("9", kind, "OTHER"))
+            self.assertTrue(stretches.gap("n", "MAIN ST", segs, ends, {}), kind)
+            self.assertFalse(stretches.gap("n", "MAIN ST", segs, ends, {"n": "SEUML"}), kind)   # over or under: no gap
+            ends["n"].pop()
+        for kind in ("River", "Creek/Tributary", "Major Railway", "Hydro Line"):
+            ends["n"].append(("9", kind, "OTHER"))
+            self.assertFalse(stretches.gap("n", "MAIN ST", segs, ends, {}), kind)
+            ends["n"].pop()
+        ends["n"].append(("9", "Local", "MAIN ST"))      # a side road with the street's own name is a gap too
+        self.assertTrue(stretches.gap("n", "MAIN ST", segs, ends, {}))
+        ends["n"].pop()
+        ends["n"].append(("3", "Major Arterial", "MAIN ST"))   # the carriageways split here
+        self.assertTrue(stretches.gap("n", "MAIN ST", segs, ends, {"n": "SEUML"}))
+        self.assertTrue(stretches.gap("m", "MAIN ST", segs, collections.defaultdict(list, {"m": [("1", "Major Arterial", "MAIN ST")]}), {}))
+
+    def seg(self, a, b, *parts, name="MAIN ST", base="Main"):
+        parts = [list(p) for p in parts]
+        xys = [[ravines.xy(*p) for p in part] for part in parts]
+        length = sum(math.dist(xy[i], xy[i + 1]) for xy in xys for i in range(len(xy) - 1))
+        return {"name": name, "base": base, "a": a, "b": b, "parts": parts, "xys": xys, "addr": False, "len": length}
+
+    def test_read_network(self):
+        line = lambda *parts: json.dumps({"type": "MultiLineString", "coordinates": [[[lon, lat] for lat, lon in p] for p in parts]})
+        head = ["CENTRELINE_ID", "LINEAR_NAME_FULL", "LINEAR_NAME", "FROM_INTERSECTION_ID", "TO_INTERSECTION_ID", "FEATURE_CODE_DESC",
+                "ADDRESS_L", "ADDRESS_R", "geometry"]
+        A, B, C = (43.70, -79.50), (43.70, -79.49), (43.71, -79.49)
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, "c.csv")
+            with open(p, "w", newline="") as fh:
+                w = csv.writer(fh)
+                w.writerow(head)
+                w.writerow(["1", "Main St", "Main", "x", "y", "Major Arterial", "None", "None", line([A, B], [C, B])])   # two parts
+                w.writerow(["2", "", "", "x", "", "Laneway", "None", "None", line([A, B])])      # one end missing
+                w.writerow(["3", "Loop Lane", "Loop", "y", "y", "Laneway", "None", "None", line([B, C])])
+                w.writerow(["4", "Cross Ave", "Cross", "y", "z", "Minor Arterial", "None", "None", "{"])   # broken shape
+                w.writerow(["5", "Gap Ave", "Gap", "v", "w", "Major Arterial", "None", "None", line([A, (10.0, 10.0), B, C])])
+                w.writerow(["6", "Ring Rd", "Ring", "q", "q", "Major Arterial", "None", "None", line([A, B, C, A])])   # a loop
+            segs, ends, lost, arterial_ends = stretches.read_network(p)
+        self.assertEqual(sorted(segs), ["1", "5", "6"])
+        self.assertEqual(lost, 1)
+        self.assertAlmostEqual(segs["5"]["len"], math.dist(ravines.xy(*B), ravines.xy(*C)), places=3)   # not across the bad point
+        self.assertEqual(len(segs["5"]["parts"]), 1)
+        self.assertEqual(arterial_ends, collections.Counter({"y": 2, "x": 1, "z": 1, "v": 1, "w": 1, "q": 2}))
+        self.assertEqual([i for i, _, _ in ends["q"]], ["6", "6"])                # both ends of the loop
+        one = ravines.xy(*A), ravines.xy(*B), ravines.xy(*C)
+        self.assertAlmostEqual(segs["1"]["len"], math.dist(one[0], one[1]) + math.dist(one[2], one[1]), places=3)   # no edge from B to C
+        self.assertEqual(sorted(i for i, _, _ in ends["x"]), ["1", "2"])        # the lane counts at the end it has
+        self.assertEqual(sorted(i for i, _, _ in ends["y"]), ["1", "3", "3", "4"])   # both ends of the lane's loop; the broken arterial still joins
+        self.assertTrue(stretches.gap("y", "Main St", {**segs, "9": segs["1"]}, {"y": ends["y"] + [("9", "Major Arterial", "Main St")]}, {}))
+
+    def test_near_share_measures_every_25_m(self):
+        class Half:
+            def distance(self, x, y):
+                return 0.0 if x < 30 else 999.0
+        segs = {"1": {"xys": [[(0.0, 0.0), (48.0, 0.0)]]}}
+        self.assertAlmostEqual(stretches.near_share(["1"], segs, Half(), 100), 0.5)   # two points, at 12 m and 36 m
+
+    def test_passage_must_be_on_the_street(self):
+        segs = {"1": {"base": "Main", "xys": [[(0.0, 0.0), (100.0, 0.0)]]}}
+        self.assertEqual(stretches.passage_on(["1"], segs, [(50.0, 40.0, "bridge", "Other Road over Creek")]), "")
+        self.assertEqual(stretches.passage_on(["1"], segs, [(50.0, 40.0, "bridge", "Main Street over Creek")]), "bridge: Main Street over Creek")
+        self.assertEqual(stretches.passage_on(["1"], segs, [(50.0, 70.0, "bridge", "Main Street over Creek")]), "")
+        self.assertEqual(stretches.passage_on(["1"], segs, [(50.0, 10.0, "culvert", "HUMBER R. BR#3")]), "culvert: HUMBER R. BR#3")
+        self.assertEqual(stretches.passage_on(["1"], segs, [(50.0, 40.0, "bridge", "Mainland Road over Creek")]), "")   # a whole word
+        creek = {"1": {"base": "Black Creek", "xys": [[(0.0, 0.0), (100.0, 0.0)]]}}
+        self.assertEqual(stretches.passage_on(["1"], creek, [(50.0, 40.0, "bridge", "Lawrence Avenue over Black Creek")]), "")   # it carries Lawrence
+        self.assertEqual(stretches.passage_on(["1"], creek, [(50.0, 40.0, "bridge", "Black Creek Drive over Humber River")]),
+                         "bridge: Black Creek Drive over Humber River")
+
+    def test_midpoint_follows_the_stretch(self):
+        segs = {"1": self.seg("A", "B", [(43.70, -79.50), (43.70, -79.49)]),
+                "2": self.seg("C", "B", [(43.70, -79.47), (43.70, -79.49)])}     # drawn from its far end
+        lat, lon = stretches.midpoint(["1", "2"], "A", segs, {})
+        self.assertAlmostEqual(lon, -79.485, places=4)
+        lat, lon = stretches.midpoint(["2", "1"], "C", segs, {})
+        self.assertAlmostEqual(lon, -79.485, places=4)
+        # one segment, A to C, drawn as two parts that face each other: walked from A's position
+        A, B, C = (43.70, -79.50), (43.70, -79.49), (43.70, -79.47)
+        one = {"1": self.seg("A", "C", [A, B], [C, B])}
+        self.assertAlmostEqual(stretches.midpoint(["1"], "A", one, {"A": A})[1], -79.485, places=4)
+        self.assertAlmostEqual(stretches.midpoint(["1"], "C", one, {"C": C})[1], -79.485, places=4)
+
+    def test_shares_and_tips(self):
+        t = datetime.datetime(2020, 1, 1)
+        segs = {"1": {"a": "A", "b": "B"}, "2": {"a": "B", "b": "A"}}        # a ring with its one gap at A
+        arms = collections.Counter({"A": 2, "B": 2})
+        got, inside = stretches.shares(["1", "2"], {"A"}, segs, arms, {"A": [(t, 1.0)], "B": [(t, 1.0), (t, 0.5)]})
+        self.assertAlmostEqual(sum(s for _, s in got), 2.5)
+        self.assertAlmostEqual(inside, 1.5)                                   # B is inside; A is its gap
+
+    def test_ends_of_a_ring(self):
+        ring = {"1": {"name": "RING RD", "a": "A", "b": "B"}, "2": {"name": "RING RD", "a": "B", "b": "C"},
+                "3": {"name": "RING RD", "a": "C", "b": "A"}}
+        ends = collections.defaultdict(list)
+        for i, s in ring.items():
+            ends[s["a"]].append((i, "Major Arterial", "RING RD"))
+            ends[s["b"]].append((i, "Major Arterial", "RING RD"))
+        (ids, a, b), = stretches.stretches(ring, ends, {})
+        self.assertEqual(stretches.ends_of(a, b, "RING RD", ring, ends, {}), (set(), True))     # no gap: no tips
+        ends["A"].append(("9", "Local", "SIDE ST"))
+        (ids, a, b), = stretches.stretches(ring, ends, {})
+        self.assertEqual((a, b), ("A", "A"))
+        self.assertEqual(stretches.ends_of(a, b, "RING RD", ring, ends, {}), ({"A"}, False))   # its one gap is its tip
+
+    def test_labels(self):
+        segs = {"1": {}, "2": {}, "3": {}}
+        e = lambda *x: {"n": list(x)}
+        self.assertEqual(stretches.joining("n", "MAIN ST", segs, e(("1", "Major Arterial", "MAIN ST"), ("9", "Laneway", ""))),
+                         "(an unnamed lane or path)")
+        self.assertEqual(stretches.joining("n", "MAIN ST", segs, e(*[(i, "Major Arterial", "MAIN ST") for i in "123"])),
+                         "(its carriageways split)")
+        self.assertEqual(stretches.joining("n", "MAIN ST", segs, e(("1", "Major Arterial", "MAIN ST"), ("9", "Collector", "MAIN ST"))),
+                         "(it goes on as a collector)")
+        self.assertEqual(stretches.joining("n", "MAIN ST", segs, e(("1", "Major Arterial", "MAIN ST"), ("9", "River", "DON R"))),
+                         "(street ends)")
+        self.assertEqual(stretches.joining("n", "MAIN ST", segs, e(("1", "Major Arterial", "MAIN ST"), ("8", "Local", "B ST"),
+                                                                   ("9", "Local", "A ST"), ("7", "Trail", "C TRL"))), "A St & B St & more")
+
+    def test_stability_line(self):
+        rows = lambda odd, even: [{"key": str(i), "odd": o, "even": e} for i, (o, e) in enumerate(zip(odd, even))]
+        self.assertIn("too few ranked stretches (2)", stretches.stability(rows([1, 2], [1, 2]), 5))
+        self.assertIn("one half has no spread", stretches.stability(rows([1, 2, 3], [0, 0, 0]), 5))
+        self.assertEqual(stretches.stability(rows([1, 2, 3, 4], [1, 2, 4, 3]), 2),
+                         "from alternate years (no report in both): rank correlation 0.80; 2 stretches are in the top 2 of both halves")
+        self.assertEqual(stretches.stability(rows([1, 2, 3, 4], [1, 4, 3, 2]), 2),
+                         "from alternate years (no report in both): rank correlation 0.20; 1 stretches are in the top 2 of both halves")
+
+    def test_end_to_end(self):
+        line = lambda *pts: json.dumps({"type": "MultiLineString", "coordinates": [[[lon, lat] for lat, lon in pts]]})
+        point = lambda lat, lon: json.dumps({"type": "MultiPoint", "coordinates": [[lon, lat]]})
+        n = {"1": (43.700, -79.500), "2": (43.700, -79.497), "3": (43.700, -79.494), "4": (43.700, -79.490),
+             "5": (43.700, -79.485), "6": (43.700, -79.480), "7": (43.705, -79.497), "8": (43.695, -79.490),
+             "9": (43.698, -79.494), "10": (43.702, -79.485)}
+        head = ["CENTRELINE_ID", "LINEAR_NAME_FULL", "FROM_INTERSECTION_ID", "TO_INTERSECTION_ID", "FEATURE_CODE_DESC",
+                "ADDRESS_L", "ADDRESS_R", "LINEAR_NAME", "geometry"]
+        lines = [
+            ["11", "Main St", "1", "2", "Major Arterial", "1-99", "None", "Main"],
+            ["12", "Main St", "2", "3", "Major Arterial", "None", "None", "Main"],
+            ["13", "Main St", "4", "3", "Major Arterial", "None", "None", "Main"],          # drawn the other way
+            ["14", "Main St", "4", "5", "Major Arterial", "None", "None", "Main"],
+            ["15", "Main St", "5", "6", "Major Arterial", "None", "None", "Main"],
+            ["21", "Cross Ave", "2", "7", "Minor Arterial", "None", "2-50", "Cross"],     # joins Main St: a gap
+            ["31", "Under Rd", "4", "8", "Local", "None", "None", "Under"],               # passes under Main St: no gap
+            ["41", "Little Creek", "3", "9", "Creek/Tributary", "None", "None", "Little"], # a creek under it: no gap
+            ["51", "Park Trl", "5", "10", "Trail", "None", "None", "Park"],             # a trail joining: a gap
+        ]
+        with tempfile.TemporaryDirectory() as d:
+            os.mkdir(os.path.join(d, "raw"))
+            def write(name, header, rows):
+                with open(os.path.join(d, name), "w", newline="") as fh:
+                    w = csv.writer(fh)
+                    w.writerow(header)
+                    w.writerows(rows)
+            write("raw/centreline.csv", head, [r + [line(n[r[2]], n[r[3]])] for r in lines] + [
+                ["16", "Lost St", "6", "", "Major Arterial", "None", "None", "Lost", line(n["6"], n["5"])],   # no end
+                ["17", "Broken St", "6", "1", "Major Arterial", "None", "None", "Broken", "{"]])                # no shape
+            write("raw/intersections.csv", ["INTERSECTION_ID", "CLASSIFICATION", "geometry"],
+                  [[k, "SEUML" if k == "4" else "MNRSL", point(*n[k])] for k in n])
+            write("crossings.csv", places.CROSSINGS, [[k, str(lat), str(lon), "major arterial", "2", "minor"] for k, (lat, lon) in n.items()])
+            pairs = {("CROSS AVE", "MAIN ST"): "2", ("LITTLE CREEK", "MAIN ST"): "3", ("MAIN ST", "UNDER RD"): "4", ("MAIN ST", "PARK TRL"): "5",
+                     ("LOST ST", "MAIN ST"): "6"}
+            write("places.csv", places.OUT, [[a, b, "one", "road", "", "", "0", "", i] for (a, b), i in pairs.items()])
+            reports = [("2020-05-01", "CROSS AVE", "MAIN ST"), ("2021-05-01", "CROSS AVE", "MAIN ST"), ("2022-05-01", "CROSS AVE", "MAIN ST"),
+                       ("2020-06-01", "LITTLE CREEK", "MAIN ST"), ("2021-06-01", "LITTLE CREEK", "MAIN ST"),
+                       ("2022-06-01", "MAIN ST", "UNDER RD"), ("2020-07-01", "MAIN ST", "PARK TRL"), ("2021-07-01", "MAIN ST", "PARK TRL"),
+                       ("2021-08-01", "LOST ST", "MAIN ST"),   # shared with the two broken arterials that end there
+                       ("2026-07-01", "MAIN ST", "PARK TRL")]   # after --to: not counted
+            write("dead_animals.csv", extract.OUT, [[f"{day} 09:00:00", "wildlife", "Closed", "intersection", "", a, b, "W", "t"]
+                                                    for day, a, b in reports])
+            sq = [(-79.496, 43.695), (-79.496, 43.705), (-79.486, 43.705), (-79.486, 43.695), (-79.496, 43.695)]
+            with zipfile.ZipFile(os.path.join(d, "raw", "ravine.zip"), "w") as z:
+                z.writestr("R.shp", shp_bytes([[sq]]))
+            write("raw/structures.csv", ["STR_USE", "CATEGORY", "LOC_DESC", "geometry"], [
+                ["Culvert", "City Transportation Services", "Main Street over Little Creek", point(43.700, -79.494)],
+                ["Road Bridge", "City Transportation Services", "Far Road over Big River", point(43.750, -79.400)]])
+            code, out, err = run(stretches, "--from", "2020", "--to", "2022", d)
+            self.assertEqual((code, err), (0, ""))
+            self.assertIn("6 arterial segments in the city's file (2 more left out: no ends or no usable shape), in 4 stretches between gaps", out)
+            self.assertIn("8.3 of the 9 placed events 2020-2022 fall to arterial stretches", out)
+            self.assertIn("ranked: 2 stretches at least 250 m long with at least 50% of their length within 100 m of a ravine area (of 3 at least that long)", out)
+            self.assertIn("too few ranked stretches (2) to compare alternate years", out)
+            self.assertRegex(out, r"\n   1\s+1\.73\s+1\.67\s+3\s+3\s+965m\s+100%\s+0%\s+Main St: Cross Ave to Park Trl\s+\[culvert: Main Street over Little Creek\]\n")
+            self.assertRegex(out, r"\n   2\s+0\.60\s+0\.33\s+0\s+3\s+556m\s+100%\s+100%\s+Cross Ave: Main St to \(street ends\)\n")
+            with open(os.path.join(d, "stretches.csv"), newline="") as fh:
+                got = list(csv.reader(fh))
+            self.assertEqual(got[0], stretches.OUT)
+            self.assertEqual(len(got), 5)
+            self.assertEqual(got[1][:13], ["1", "Main St", "Cross Ave", "Park Trl", "965", "5", "1.67", "1.73", "3", "3", "1.00", "0.00",
+                                           "culvert: Main Street over Little Creek"])
+            self.assertEqual(got[1][15], "12 13 14")
+            self.assertAlmostEqual(float(got[1][13]), 43.7, places=5)
+            self.assertAlmostEqual(float(got[1][14]), -79.491, places=3)      # half way along, on the middle segment
+            self.assertEqual(got[2][:4] + [got[2][12]], ["2", "Cross Ave", "Main St", "(street ends)", ""])
+            left = {r[15]: r for r in got[3:]}
+            self.assertEqual(sorted(left), ["11", "15"])
+            self.assertEqual((left["11"][0], left["11"][4], left["11"][10], left["11"][11]), ("", "241", "", "1.00"))   # too short to measure
+            self.assertEqual((left["15"][0], left["15"][5]), ("", "1.33"))    # half of the trail's two, and a third at its far end
+            self.assertLess(float(left["15"][10]), 0.5)                       # far enough from the ravine
+            # a stricter length leaves only the long one; the alternate years can't be compared with one
+            code, out, _ = run(stretches, "--from", "2020", "--to", "2022", "--min", "600", d)
+            self.assertIn("ranked: 1 stretches at least 600 m long", out)
+            for bad in (["--min", "-1"], ["--near", "0"], ["--near", "900"], ["--share", "2"], ["--days", "nan"], ["--from", "2023", "--to", "2022"],
+                        ["--to", "20252025"], ["--top", "0"], ["--top"], ["--what"]):
+                self.assertEqual(run(stretches, *bad, d)[0], 1, bad)
+            self.assertEqual(run(stretches, os.path.join(d, "missing"))[0], 1)
+            write("raw/centreline.csv", head[:-1], [r for r in lines])
+            code, _, err = run(stretches, d)
+            self.assertEqual(code, 1)
+            self.assertIn("centreline.csv lacks the column(s) geometry", err)
 
 
 class Fetch(unittest.TestCase):

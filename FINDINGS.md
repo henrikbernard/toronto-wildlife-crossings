@@ -396,3 +396,81 @@ Open questions, updated:
 - Day of week against garbage collection days (needs the collection calendar by area).
 - Expressways: why April and May?
 - The same records for other cities: ask them.
+
+## 2026-12-20: where a fence could go (stretches, not corners)
+
+The research (RESEARCH.md) says fences are what reduces road deaths, that deaths move to
+where a fence stops, and that short fences do poorly. An intersection can't be fenced:
+the cross street is a gap. So `tools/stretches` ranks stretches instead: runs of one
+arterial street between two gaps, where a fence could run unbroken. A gap is any
+street, lane, ramp, trail or walkway joining at the same level; lines that pass over or
+under, and creeks, rivers and railways, are not gaps. Reports name intersections, so
+each event is shared among the arterial segments meeting at the place it names, and a
+stretch collects its share from its two ends plus everything named at places inside it.
+
+- Toronto's 9,379 arterial segments make **8,072 stretches** between gaps. Most are
+  short: half are under 100 m, about one in ten 300 m or more. 1,149 are at least 250 m
+  long, and **283 of those run mostly (half or more of their length) within 100 m of a
+  ravine area**. Those 283 are ranked, by events a year per km of stretch, 2013 to 2025.
+- **The ranking holds.** Made again from alternate years (no report in both halves), the
+  two orders agree closely (rank correlation 0.83), and 15 stretches are in the top 25
+  of both halves.
+- The busiest 15:
+
+| | Stretch | Length | Events a year | Per km | Addresses along it | Bridge or culvert on it |
+|---|---|---|---|---|---|---|
+| 1 | Sheppard Ave E: Meadowvale Rd to Twyn Rivers Dr | 382 m | 3.0 | 7.9 | 100% | |
+| 2 | Yonge St: York Mills Rd to William Carson Cres | 355 m | 2.2 | 6.1 | 100% | |
+| 3 | Martin Grove Rd: Westhumber Blvd to Milkwood Ave | 478 m | 2.9 | 6.0 | 0% | bridge over the Humber River |
+| 4 | The Queensway: Colborne Lodge Dr to Ellis Ave | 603 m | 3.6 | 5.9 | 0% | |
+| 5 | Sheppard Ave E: Twyn Rivers Dr to Rainbow Ridge Ave | 333 m | 1.9 | 5.7 | 100% | |
+| 6 | Mount Pleasant Rd: Roxborough Dr to Whitehall Rd | 378 m | 2.1 | 5.6 | 100% | |
+| 7 | Bathurst St: Codsell Ave to Hinder Area Trl | 353 m | 2.0 | 5.5 | 0% | culvert over the Don River |
+| 8 | O'Connor Dr: Glenwood Cres to Sandra Rd | 252 m | 1.3 | 5.0 | 100% | |
+| 9 | Steeles Ave E: Conacher Dr to Bayview Ave | 385 m | 1.8 | 4.8 | 0% | bridge over the Don River E Branch |
+| 10 | The Queensway: Claude Ave to Colborne Lodge Dr | 572 m | 2.7 | 4.7 | 100% | |
+| 11 | Bayview Ave at the Lawrence Ave E ramps | 553 m | 2.6 | 4.7 | 100% | bridge over the Don River |
+| 12 | Bayview Ave: Nesbitt Dr to Pottery Rd | 357 m | 1.7 | 4.6 | 0% | |
+| 13 | Bayview Ave: Clearcrest Ave to Steeles Ave E | 378 m | 1.7 | 4.5 | 100% | bridge over the Don River |
+| 14 | Steeles Ave E: Bayview Ave to Tarbert Rd | 397 m | 1.7 | 4.2 | 0% | bridge over the Don River E Branch |
+| 15 | Birchmount Rd: Ashtonbee Rd to Bertrand Ave | 274 m | 1.2 | 4.2 | 100% | culvert over Massey Creek |
+
+  The full ranked list, with every stretch in the city, is in `data/stretches.csv`.
+- **The most fenceable of them** are the ones with no addresses along them (so no
+  driveways in the city's file) and a way under the road already: Martin Grove Rd over
+  the Humber (3), Bathurst St over the Don (7), Steeles Ave E either side of Bayview
+  over the East Don (9, 14). The Queensway along High Park (4) and Bayview Ave between
+  Nesbitt Dr and Pottery Rd (12) have no addresses either, but no passage on them.
+
+What this can't say:
+- **How many of these deaths a fence would prevent.** Part of each stretch's events come
+  from the intersections at its ends, and an animal killed at the corner is in the gap
+  a fence must leave. The reports don't say which lay at the corner. Events named at
+  places inside a stretch (a bridge, a trail passing under) lay along the road, not at a
+  corner: 8 of Martin Grove's 37, 6 of Bathurst's 25.5, 28 of Bayview-at-Lawrence's 33.5.
+  (Where two arterials cross on different levels, as Bayview and Lawrence do, such an
+  event is shared between both, since the report doesn't say which road it was on.)
+- **Driveways.** "Addresses" means the city's file gives the segment street numbers on
+  either side; a segment with addresses may have few driveways or many, and one
+  without may still have an entrance to a park.
+- **Short stretches are favoured** by a rate per km. A stretch of 250 to 400 m is short
+  for a fence by the research's standards; the busiest 25 are at most about 600 m long
+  (the longest of the 283 ranked is 1.9 km).
+  Several neighbouring stretches with a trail or a side street between them may be
+  worth treating as one, with the gap handled (an underpass for the trail).
+- **Cost and ownership**: none of it here. Roads and much ravine land are the City's;
+  the conservation authority regulates the valleys (RESEARCH.md).
+- Divided roads are counted as separate stretches per carriageway, with the events at
+  their ends shared between them.
+
+Open questions, updated:
+- Look at the top stretches on the ground or on street-level imagery: fences, walls,
+  guardrails already there, the bridge or culvert underneath (dry? passable?), paths
+  worn by animals, driveways the file doesn't show.
+- Put the stretches on the map, so they can be seen against the ravines.
+- Which of the top stretches belong together (the two either side of Bayview on
+  Steeles; the two along High Park on The Queensway)?
+- Tell road deaths from other deaths. The calendar is one handle; a second could be
+  where: address reports by postal area against the length of arterial road in it.
+- Smaller culverts: does anyone publish them?
+- The same records for other cities: ask them.
