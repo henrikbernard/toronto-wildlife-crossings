@@ -295,3 +295,104 @@ Open questions, updated:
 - Time: are the arterial events seasonal in the same way as the rest?
 - Day of week against garbage collection days.
 - The same records for other cities: ask them.
+
+## 2026-12-20: big roads keep a calendar of their own
+
+The data has no species and no cause of death. But it does have two kinds of report.
+About three in four wildlife reports give no intersection, only a postal area: an
+animal found at an address, in a garden, by a house. Some were hit on the street
+outside, but many died of something else. Reports at intersections of big roads are
+much more likely to be road deaths. If road deaths keep a calendar of their own, the
+two should differ month by month. `tools/seasons` compares them, 2013 to 2025.
+
+Share of each group's events by month, all years together (%):
+
+| | Events | Jan | Feb | Mar | Apr | May | Jun | Jul | Aug | Sep | Oct | Nov | Dec |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| Arterial intersections | 27,440 | 3.2 | 3.1 | 6.3 | 7.7 | 10.2 | 10.0 | 11.6 | 13.1 | 15.1 | 11.2 | 5.5 | 3.1 |
+| Collector | 4,037 | 3.2 | 2.9 | 5.6 | 7.3 | 8.5 | 9.7 | 11.7 | 12.9 | 16.4 | 12.0 | 6.4 | 3.3 |
+| Local | 3,444 | 3.6 | 2.8 | 5.5 | 6.5 | 7.7 | 9.4 | 11.8 | 13.8 | 14.6 | 12.3 | 7.5 | 4.4 |
+| Addresses (reports) | 122,676 | 3.1 | 2.9 | 5.3 | 6.8 | 9.2 | 10.6 | 12.1 | 13.0 | 13.8 | 11.6 | 7.7 | 3.9 |
+| Expressways (reports) | 2,384 | 3.7 | 3.2 | 7.6 | 12.8 | 14.8 | 10.2 | 8.5 | 7.8 | 10.0 | 10.0 | 6.2 | 5.1 |
+
+Year by year, each month's share of the street group's events over its share of
+address reports: the median over the years, and in how many years it was above 1.
+
+| | Arterial | Collector | Local |
+|---|---|---|---|
+| Mar | 1.26, 11 of 13 | 1.04, 8 of 13 | 1.04, 8 of 13 |
+| Apr | 1.11, 10 of 13 | 1.10, 9 of 13 | 1.03, 7 of 13 |
+| May | 1.10, 11 of 13 | 0.89, 5 of 13 | 0.82, 4 of 13 |
+| Jun | 0.96, 2 of 13 | 0.86, 4 of 13 | 0.88, 4 of 13 |
+| Jul | 0.96, 3 of 13 | 0.94, 6 of 13 | 0.97, 5 of 13 |
+| Sep | 1.10, 12 of 13 | 1.21, 12 of 13 | 1.02, 7 of 13 |
+| Nov | 0.72, 0 of 12 | 0.83, 2 of 12 | 0.98, 6 of 12 |
+| Dec | 0.80, 1 of 12 | 0.85, 2 of 12 | 1.09, 9 of 12 |
+
+(The other months are near 1 and go either way. November and December have 12 years
+because the city's file has no wildlife reports at all for November and December 2021.)
+
+- **On arterial roads, relatively more animals die in spring (March to May) and in
+  September, and fewer in November and December**, than at addresses. November was
+  lower on arterials in every one of the 12 years, December in 11, September higher in
+  12 of 13, March in 11. A month that comes out on the same side nearly every year
+  isn't one odd year.
+- **It runs with the size of the road.** Clearest on arterials, partly on collectors
+  (September, November and December, but not clearly spring), and not at all on local streets,
+  whose calendar looks like that of addresses. That is what one would expect if the
+  difference comes from road deaths, and it fits the earlier finding that on local
+  streets more pedestrians go with more reports: many reports there may not be road
+  deaths at all.
+- **It doesn't depend on how reports are counted.** Address reports can't be merged
+  (they have no street), so arterial events were compared with raw address reports.
+  Counting arterial reports raw as well, or dropping cancelled requests on both sides
+  (often duplicates), gives the same months on the same sides: November 0 of 12 every
+  time, September and May 11 or 12 of 13, March 11 of 13.
+- **Expressways have a calendar unlike any of the others**: more than a quarter of
+  their requests in April and May. Perhaps different animals; the data doesn't say.
+
+What it may mean. Studies of roadkill generally tie its peaks to mating and to young
+animals leaving their mothers. Raccoons mostly mate from January to March, and their
+young go off on their own in late summer and autumn, which would fit March and
+September. On the other side, a conference abstract on raccoons in Ontario (Wildlife
+Disease Association, 2016; we have read only a summary of it,
+https://programme.exordo.com/wda2016/delegates/presentation/190/) reports that raccoons
+submitted in winter were more likely to test positive for distemper, which would fit
+addresses having more of November and December. None of this is shown by our data,
+which has no species and no cause of death.
+
+What it is good for. If anything is done for a season (signs, messages to drivers,
+temporary measures, visits to the shortlisted places), the months when big roads take
+the largest share are March to May and September. It also gives a first handle on
+the oldest open question: telling road deaths from the others. Reports at local
+streets look like reports at addresses.
+
+Two things about the data, found on the way:
+- **November and December 2021 are missing** from the city's file: no wildlife
+  report of any kind, at an intersection or an address. The old request types end in
+  October 2021 and the new ones begin in January 2022. Every tool that counts years
+  counts 2021 as a full year; the shortlist's "years with an event" is the one most
+  affected, by a little.
+- **Since 2022 fewer reports give an intersection**: 29.2% of wildlife reports in 2013
+  to 2021, 23.1% in 2022 to 2025, after the change of request types. So yearly totals at
+  intersections and at addresses can't be compared across 2022, and a rise in address
+  reports since then (which news reports of distemper in Toronto's raccoons might
+  suggest) can't be read from this file. The comparisons above are made inside each
+  year, so they aren't affected.
+
+Not found: anything about the day of the week. Arterials, collectors, local streets
+and addresses all have about 13% of their reports on each weekend day and 14 to 15%
+on a typical weekday, which is about people reporting, not animals. Garbage collection days differ by area, so that
+question needs the city's collection calendar.
+
+Open questions, updated:
+- Tell road deaths from other deaths. The calendar is one handle; a second could be
+  where: address reports by postal area against the length of arterial road in it.
+- At the shortlisted places: is the passage dry and passable, is there a fence, a gap
+  in it, a path worn by animals? March to May and September are when it matters most.
+- Smaller culverts: does anyone publish them (the conservation authority, the city's
+  stormwater records)?
+- One model for volume, speed, pedestrians, road class and ravine distance together.
+- Day of week against garbage collection days (needs the collection calendar by area).
+- Expressways: why April and May?
+- The same records for other cities: ask them.

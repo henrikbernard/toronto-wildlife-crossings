@@ -1,0 +1,219 @@
+#!/usr/bin/env python3
+"""Do animals die on big roads in a different season from everywhere else?
+
+Usage: python3 -I tools/seasons [--days N] [--from YEAR] [--to YEAR] [data_dir]
+       (defaults: 3 days, 2013, 2025)
+Reads  data/ravines.csv (tools/ravines: each place's road class and the city's class),
+       data/places.csv (tools/places), data/dead_animals.csv
+Writes data/seasons.csv: group, year, month, events
+
+The data has no species and no cause of death, and that is the hardest gap in it.
+Most wildlife reports (about three in four) give no intersection, only a postal area:
+an animal found at an address, in a garden, by a house. Some of those were hit on the
+street outside, but many died of something else. Reports at intersections of big roads
+are much more likely to be road deaths. If road deaths keep a calendar of their own
+(animals move more when they mate and when the young leave), the two kinds of report
+should differ month by month. This compares them.
+
+Groups:
+  arterial, collector, local  events at intersections of streets (the city's classes
+      Major and Minor, as in tools/ravines), by the biggest street there; reports less
+      than N days apart at one crossing count once, and a divided road shares them
+  address     wildlife reports that give only a postal area; each report counts, since
+      without a street there is no way to tell two reports of one animal apart
+  expressway  "Dead Animal On Expressway" requests, anywhere (shown, not compared)
+
+Two ways of looking:
+  - each group's events by month, all years together;
+  - year by year: for each month, the street group's share of its year's events
+    divided by the addresses' share of theirs. Above 1, that month is relatively
+    busier on that kind of street. The median over the years is shown, and in how
+    many years the ratio was above 1. A month that comes out on the same side in
+    nearly every year isn't a fluke of one year.
+A month with no wildlife reports at all, at an intersection or at an address (the
+city's file has none for November and December 2021), is left out of every group,
+and each year's shares are taken over the months it has.
+
+Reports are counted when they are made, not when an animal died, and how much people
+report changes with the weather and the season too. That affects both kinds of report
+alike, which is why they are compared with each other rather than read on their own.
+"""
+import collections, csv, datetime, math, os, statistics, sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))  # -I leaves the script's folder off the path
+from lib import STREETS, crossing_events, wildlife_at_intersections  # noqa: E402
+
+STREET_GROUPS = {"major arterial": "arterial", "minor arterial": "arterial", "collector": "collector", "local": "local"}
+COMPARED = ("arterial", "collector", "local")
+GROUPS = COMPARED + ("address", "expressway")
+MONTHS = "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split()
+OUT = ["group", "year", "month", "events"]
+MAX_DAYS = 365
+FIRST_YEAR, LAST_YEAR = 2010, 2100   # the city's file starts in 2010
+
+
+def other_reports(path, first_year, last_year):
+    """(address report times, expressway report times, {(year, month) with any wildlife report
+    at an intersection}, {(year, month) with any at an address}), for the years asked."""
+    address, expressway, at_corner, at_address = [], [], set(), set()
+    with open(path, newline="", encoding="utf-8") as fh:
+        for r in csv.DictReader(fh):
+            when = datetime.datetime.strptime(r["created"], "%Y-%m-%d %H:%M:%S")
+            if not first_year <= when.year <= last_year:
+                continue
+            if r["kind"] == "expressway":
+                expressway.append(when)
+            elif r["kind"] == "wildlife" and r["place"] == "postal":
+                address.append(when)
+                at_address.add((when.year, when.month))
+            elif r["kind"] == "wildlife" and r["place"] == "intersection":
+                at_corner.add((when.year, when.month))
+    return address, expressway, at_corner, at_address
+
+
+def tally(groups, keep):
+    """{group: {(year, month): events}} for the kept months; groups is {group: [(time, share), ...]}."""
+    out = {}
+    for g, rows in groups.items():
+        c = collections.defaultdict(float)
+        for t, share in rows:
+            if (t.year, t.month) in keep:
+                c[(t.year, t.month)] += share
+        out[g] = c
+    return out
+
+
+def shares(counts, months):
+    """Each month's share of the events in the given (year, month)s, or None if there are none."""
+    total = sum(counts.get(m, 0) for m in months)
+    if total <= 0:
+        return None
+    return {m: counts.get(m, 0) / total for m in months}
+
+
+def yearly_ratios(street, address, keep):
+    """{month number: [ratio for each year that has it]}: the street group's share of its
+    year's events in that month, over the addresses' share. Years where either group has
+    nothing in the kept months are skipped."""
+    out = collections.defaultdict(list)
+    for year in sorted({y for y, _ in keep}):
+        months = sorted(m for m in keep if m[0] == year)
+        a, b = shares(street, months), shares(address, months)
+        if a is None or b is None:
+            continue
+        for m in months:
+            if b[m] > 0:
+                out[m[1]].append(a[m] / b[m])
+            elif a[m] > 0:
+                out[m[1]].append(float("inf"))
+    return out
+
+
+def above(r):
+    """Above 1 by more than floating point can account for: shares made of thirds don't
+    add up exactly, and a month exactly as busy on the street as at addresses isn't above."""
+    return r > 1 + 1e-9
+
+
+def amount(x):
+    return f"{x:.2f}".rstrip("0").rstrip(".")
+
+
+def main(argv):
+    opts = {"--days": 3.0, "--from": 2013, "--to": 2025}
+    args = argv[1:]
+    data = None
+    while args:
+        a = args.pop(0)
+        if a in opts:
+            if not args:
+                print(f"{a} needs a value", file=sys.stderr)
+                return 1
+            try:
+                opts[a] = float(args.pop(0)) if a == "--days" else int(args.pop(0))
+            except ValueError:
+                print(f"{a} needs a number", file=sys.stderr)
+                return 1
+        elif data is None and not a.startswith("-"):
+            data = a
+        else:
+            print(__doc__, file=sys.stderr)
+            return 1
+    if not (math.isfinite(opts["--days"]) and 0 <= opts["--days"] <= MAX_DAYS
+            and FIRST_YEAR <= opts["--from"] <= opts["--to"] <= LAST_YEAR):
+        print(f"--days must be between 0 and {MAX_DAYS}, and the years between {FIRST_YEAR} and {LAST_YEAR}, "
+              "--from no later than --to", file=sys.stderr)
+        return 1
+    if data is None:
+        data = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "data")
+    first, last = opts["--from"], opts["--to"]
+    try:
+        with open(os.path.join(data, "ravines.csv"), newline="", encoding="utf-8") as fh:
+            listed = {r["id"]: r for r in csv.DictReader(fh)}
+        if any(r.get("city_class") is None for r in listed.values()):
+            raise KeyError("ravines.csv has no column city_class: run tools/ravines again")
+        with open(os.path.join(data, "places.csv"), newline="", encoding="utf-8") as fh:
+            places = {(r["street_a"], r["street_b"]): r for r in csv.DictReader(fh)}
+        path = os.path.join(data, "dead_animals.csv")
+        address, expressway, at_corner, at_address = other_reports(path, first, last)
+        keep = at_corner & at_address
+        # only reports in the kept months are merged into events: a report in a month
+        # that is left out must not swallow the next one, in a month that is kept
+        reports = [(pair, t) for pair, t in wildlife_at_intersections(path, first, last) if (t.year, t.month) in keep]
+        compared = {i for i, r in listed.items() if r["city_class"] in STREETS and r["road_class"] in STREET_GROUPS}
+        at, _ = crossing_events(reports, places, opts["--days"], compared)
+    except (OSError, ValueError, KeyError, csv.Error) as e:
+        print(f"could not read the inputs: {e} (run tools/fetch, tools/extract, tools/places and tools/ravines first)",
+              file=sys.stderr)
+        return 1
+
+    groups = {g: [] for g in GROUPS}
+    for ident, got in at.items():
+        groups[STREET_GROUPS[listed[ident]["road_class"]]] += got
+    groups["address"] = [(t, 1.0) for t in address]
+    groups["expressway"] = [(t, 1.0) for t in expressway]
+    counts = tally(groups, keep)
+    if not any(counts["address"].values()) or not any(v for g in COMPARED for v in counts[g].values()):
+        print(f"nothing to compare: no months in {first}-{last} with events both at intersections of streets "
+              "and at addresses", file=sys.stderr)
+        return 1
+    gaps = [f"{y}-{m:02d}" for y in range(first, last + 1) for m in range(1, 13) if (y, m) not in keep]
+
+    out = os.path.join(data, "seasons.csv")
+    with open(out + ".part", "w", newline="", encoding="utf-8") as fh:
+        w = csv.writer(fh)
+        w.writerow(OUT)
+        for g in GROUPS:
+            for (y, m) in sorted(keep):
+                w.writerow([g, y, m, amount(counts[g].get((y, m), 0))])
+    os.replace(out + ".part", out)
+
+    print(f"wildlife reports {first}-{last}, by month")
+    if gaps:
+        print(f"left out of every group, with no wildlife report at an intersection or at an address: {', '.join(gaps)}")
+    print("\nshare of each group's events by month, all years together (%)")
+    print(f"{'':12s} {'events':>8s} " + " ".join(f"{m:>5s}" for m in MONTHS))
+    for g in GROUPS:
+        by = [sum(v for (_, m), v in counts[g].items() if m == k) for k in range(1, 13)]
+        total = sum(by)
+        if total <= 0:
+            print(f"{g:12s} {0:8d}  (none)")
+            continue
+        print(f"{g:12s} {amount(total):>8s} " + " ".join(f"{100 * v / total:5.1f}" for v in by))
+
+    print("\nyear by year: the month's share of a street group's events over its share of address reports")
+    print("(median over the years; in how many years it was above 1)")
+    ratios = {g: yearly_ratios(counts[g], counts["address"], keep) for g in COMPARED}
+    print(f"{'':5s}" + "".join(f"{g:>20s}" for g in COMPARED))
+    for k, name in enumerate(MONTHS, 1):
+        cells = []
+        for g in COMPARED:
+            got = ratios[g].get(k, [])
+            cells.append(f"{statistics.median(got):7.2f} {sum(above(r) for r in got):3d} of {len(got):2d}" if got else f"{'':20s}")
+        print((f"{name:5s}" + "".join(f"{c:>20s}" for c in cells)).rstrip())
+    print("\nwrote", out)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

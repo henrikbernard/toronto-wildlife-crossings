@@ -29,6 +29,11 @@ and caveats are in [FINDINGS.md](FINDINGS.md).
 - **A shortlist.** 1,685 places where an arterial road runs close to a ravine have a
   fifth of all events. The busiest are named in FINDINGS.md; most had an event in every
   one of the 14 years.
+- **Big roads keep a calendar of their own.** Compared with animals found at
+  addresses, arterial roads have a larger share of their events in March to May and in
+  September, and a smaller one in November and December: November was lower in every
+  one of 12 years. The difference is clearest on arterials, partial on collectors and
+  absent on local streets, as one would expect if it comes from road deaths.
 - **A bridge nearby doesn't go with fewer events.** Intersections on the shortlist
   with a bridge or large culvert over a watercourse within 150 m have about as many
   events as the others (1.14 times; 0.89 to 1.45). Whether animals can use those

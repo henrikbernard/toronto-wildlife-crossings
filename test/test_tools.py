@@ -15,8 +15,8 @@ def load(name):
     return mod
 
 
-extract, hotspots, places, mapper, fetch, ravines, traffic, shortlist, passages = (
-    load(n) for n in ("extract", "hotspots", "places", "map", "fetch", "ravines", "traffic", "shortlist", "passages"))
+extract, hotspots, places, mapper, fetch, ravines, traffic, shortlist, passages, seasons = (
+    load(n) for n in ("extract", "hotspots", "places", "map", "fetch", "ravines", "traffic", "shortlist", "passages", "seasons"))
 HEAD = ",".join(extract.HEADER) + "\r\n"
 
 
@@ -873,6 +873,130 @@ class Passages(unittest.TestCase):
             self.data(d, [r[:3] + ["many"] + r[4:] for r in listed], built)
             self.assertEqual(run(passages, d)[0], 1)
             self.assertEqual(run(passages, os.path.join(d, "missing"))[0], 1)
+
+
+class Seasons(unittest.TestCase):
+    def test_shares_and_ratios(self):
+        keep = {(2020, 3), (2020, 7), (2020, 9), (2021, 6)}
+        street = {(2020, 3): 1.0, (2020, 9): 1.0, (2021, 6): 1.0, (2020, 4): 5.0}   # April isn't kept: ignored
+        address = {(2020, 3): 1.0, (2020, 7): 1.0, (2020, 9): 2.0, (2021, 6): 1.0}
+        self.assertEqual(seasons.shares(street, [(2020, 3), (2020, 7), (2020, 9)]), {(2020, 3): 0.5, (2020, 7): 0.0, (2020, 9): 0.5})
+        self.assertIsNone(seasons.shares({}, [(2020, 3)]))
+        got = seasons.yearly_ratios(street, address, keep)
+        self.assertEqual(dict(got), {3: [2.0], 7: [0.0], 9: [1.0], 6: [1.0]})
+        # a year where the street group has nothing is skipped, not counted as all zeros
+        got = seasons.yearly_ratios({(2020, 3): 1.0}, address, keep)
+        self.assertEqual(dict(got), {3: [4.0], 7: [0.0], 9: [0.0]})
+        # a month with events on the street and none at addresses is infinitely busier there
+        got = seasons.yearly_ratios({(2020, 3): 1.0, (2020, 7): 1.0}, {(2020, 3): 2.0}, {(2020, 3), (2020, 7)})
+        self.assertEqual(dict(got), {3: [0.5], 7: [float("inf")]})
+        t = datetime.datetime
+        counts = seasons.tally({"a": [(t(2020, 3, 1), 0.5), (t(2020, 3, 9), 1.0), (t(2020, 4, 1), 1.0)]}, {(2020, 3)})
+        self.assertEqual(dict(counts["a"]), {(2020, 3): 1.5})
+        self.assertEqual([seasons.amount(x) for x in (1.0, 0.5, 1 / 3, 0)], ["1", "0.5", "0.33", "0"])
+
+    def test_end_to_end(self):
+        with tempfile.TemporaryDirectory() as d:
+            def write(name, header, rows):
+                with open(os.path.join(d, name), "w", newline="") as fh:
+                    w = csv.writer(fh)
+                    w.writerow(header)
+                    w.writerows(rows)
+            write("ravines.csv", ["id", "road_class", "ravine_m", "events", "city_class"], [
+                ["1", "major arterial", "20.0", "3", "major"], ["2", "local", "300.0", "1", "minor"],
+                ["3", "collector", "0.0", "1", "pseudo"], ["4", "local", "50.0", "0", "minor"]])
+            write("places.csv", places.OUT, [
+                ["MAIN ST", "SIDE RD", "one", "road", "", "", "0", "", "1"], ["LANE", "MAIN ST", "one", "road", "", "", "0", "", "2"],
+                ["BRIDGE", "MAIN ST", "one", "road", "", "", "0", "", "3"]])
+            def report(day, kind="wildlife", place="intersection", a="", b=""):
+                return [f"{day} 09:00:00", kind, "Closed", place, "M1A" if place == "postal" else "", a, b, "W", "t"]
+            write("dead_animals.csv", extract.OUT, [
+                report("2020-03-01", a="MAIN ST", b="SIDE RD"), report("2020-03-02", a="MAIN ST", b="SIDE RD"),   # one event
+                report("2020-09-10", a="MAIN ST", b="SIDE RD"), report("2020-03-05", a="LANE", b="MAIN ST"),
+                report("2020-07-01", a="BRIDGE", b="MAIN ST"),   # not an intersection of streets, but July has a report at one
+                report("2020-03-03", place="postal"), report("2020-07-02", place="postal"),
+                report("2020-09-01", place="postal"), report("2020-09-02", place="postal"),
+                report("2020-09-15", kind="expressway"), report("2020-04-01", kind="expressway"),   # April: no wildlife report at all
+                report("2021-05-01", place="postal"),   # May 2021: nothing at an intersection, so left out
+                report("2021-06-01", a="MAIN ST", b="SIDE RD"), report("2021-06-02", place="postal"),
+                report("2020-03-04", kind="domestic", place="postal"), report("2026-03-01", place="postal")])
+            code, out, err = run(seasons, "--from", "2020", "--to", "2021", d)
+            self.assertEqual((code, err), (0, ""))
+            gaps = out.split("left out of every group")[1].split("\n")[0]
+            self.assertIn("2021-05", gaps)
+            self.assertIn("2020-04", gaps)
+            self.assertNotIn("2020-03", gaps)
+            self.assertRegex(out, r"arterial\s+3\s+0\.0\s+0\.0\s+33\.3\s+0\.0\s+0\.0\s+33\.3\s+0\.0\s+0\.0\s+33\.3\s+0\.0\s+0\.0\s+0\.0\n")
+            self.assertRegex(out, r"collector\s+0\s+\(none\)")
+            self.assertRegex(out, r"address\s+5\s+0\.0\s+0\.0\s+20\.0\s+0\.0\s+0\.0\s+20\.0\s+20\.0\s+0\.0\s+40\.0")
+            self.assertRegex(out, r"expressway\s+1\s+(0\.0\s+){8}100\.0")
+            self.assertRegex(out, r"Mar\s+2\.00\s+1 of  1\s+4\.00\s+1 of  1\n")
+            self.assertRegex(out, r"Jun\s+1\.00\s+0 of  1\n")   # local had nothing in 2021: that year is skipped
+            self.assertRegex(out, r"Sep\s+1\.00\s+0 of  1\s+0\.00\s+0 of  1\n")
+            self.assertRegex(out, r"Jan\s*\n")
+            with open(os.path.join(d, "seasons.csv"), newline="") as fh:
+                got = list(csv.reader(fh))
+            self.assertEqual(got[0], seasons.OUT)
+            self.assertEqual(len(got), 1 + 5 * 4)
+            self.assertIn(["arterial", "2020", "3", "1"], got)
+            self.assertIn(["address", "2020", "9", "2"], got)
+            self.assertIn(["local", "2021", "6", "0"], got)
+            self.assertNotIn("2021-05", {f"{r[1]}-{int(r[2]):02d}" for r in got[1:]})
+            # reports a day apart are one event, unless asked otherwise
+            self.assertRegex(run(seasons, "--days", "0", "--from", "2020", "--to", "2021", d)[1], r"arterial\s+4\s")
+            self.assertIn("nothing to compare", run(seasons, "--from", "2030", "--to", "2031", d)[2])
+            for bad in (["--days", "-1"], ["--days", "nan"], ["--from", "2022", "--to", "2021"], ["--from", "x"], ["--days"], ["--nope"]):
+                self.assertEqual(run(seasons, *bad, d)[0], 1)
+            self.assertEqual(run(seasons, os.path.join(d, "missing"))[0], 1)
+            write("ravines.csv", ["id", "road_class", "ravine_m", "events"], [["1", "major arterial", "20.0", "3"]])
+            self.assertIn("run tools/ravines again", run(seasons, d)[2])
+            for bad in (["--days", "1e9"], ["--to", "20252025"], ["--from", "1900"]):
+                self.assertEqual(run(seasons, *bad, d)[0], 1)
+
+    def test_left_out_months_and_shared_events(self):
+        with tempfile.TemporaryDirectory() as d:
+            def write(name, header, rows):
+                with open(os.path.join(d, name), "w", newline="") as fh:
+                    w = csv.writer(fh)
+                    w.writerow(header)
+                    w.writerows(rows)
+            write("ravines.csv", ["id", "road_class", "ravine_m", "events", "city_class"], [
+                ["1", "major arterial", "20.0", "1", "major"], ["5", "collector", "20.0", "1", "minor"],
+                ["3", "collector", "0.0", "1", "pseudo"]])
+            write("places.csv", places.OUT, [
+                ["MAIN ST", "SIDE RD", "one", "road", "", "", "0", "", "1"],
+                ["MAIN ST", "WIDE AVE", "near", "road", "", "", "40", "", "1 5"],   # one event shared by two crossings
+                ["BRIDGE", "MAIN ST", "one", "road", "", "", "0", "", "3"]])
+            def report(day, place="intersection", a="", b=""):
+                return [f"{day} 09:00:00", "wildlife", "Closed", place, "M1A" if place == "postal" else "", a, b, "W", "t"]
+            # January has no address report, so it is left out; the report of February 1st
+            # must stay an event of its own and not be swallowed by the one a day before
+            rows = [report("2020-01-31", a="MAIN ST", b="SIDE RD"), report("2020-02-01", a="MAIN ST", b="SIDE RD"),
+                    report("2020-02-10", place="postal"), report("2020-03-10", a="MAIN ST", b="WIDE AVE"),
+                    report("2020-03-11", place="postal")]
+            write("dead_animals.csv", extract.OUT, rows)
+            code, out, err = run(seasons, "--from", "2020", "--to", "2020", d)
+            self.assertEqual((code, err), (0, ""))
+            self.assertIn("2020-01", out.split("left out of every group")[1].split("\n")[0])
+            self.assertRegex(out, r"arterial\s+1\.5\s+0\.0\s+66\.7\s+33\.3\s")
+            self.assertRegex(out, r"collector\s+0\.5\s+0\.0\s+0\.0\s+100\.0\s")
+            # nothing kept at a street intersection: refuse, and leave the last seasons.csv alone
+            with open(os.path.join(d, "seasons.csv")) as fh:
+                before = fh.read()
+            write("dead_animals.csv", extract.OUT, [report("2020-01-05", a="MAIN ST", b="SIDE RD"),
+                                                    report("2020-02-05", place="postal"), report("2020-02-06", a="BRIDGE", b="MAIN ST")])
+            code, _, err = run(seasons, "--from", "2020", "--to", "2020", d)
+            self.assertEqual(code, 1)
+            self.assertIn("nothing to compare", err)
+            with open(os.path.join(d, "seasons.csv")) as fh:
+                self.assertEqual(fh.read(), before)
+
+    def test_above_one_allows_for_rounding(self):
+        thirds = sum([1 / 3] * 3)   # whole events split three ways
+        self.assertFalse(seasons.above((thirds / 2) / (1 / 2)))
+        self.assertFalse(seasons.above(1 + 1e-12))
+        self.assertTrue(seasons.above(1.01))
+        self.assertTrue(seasons.above(float("inf")))
 
 
 class Fetch(unittest.TestCase):
