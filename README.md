@@ -41,6 +41,9 @@ and caveats are in [FINDINGS.md](FINDINGS.md).
 
 These are reports, not deaths: the data has no species and no cause of death.
 
+What the published research says about fences and crossings, and what it means for
+choosing places, is in [RESEARCH.md](RESEARCH.md).
+
 ## About this project
 
 A small volunteer project with two leads: the owner of this repository, who wants
