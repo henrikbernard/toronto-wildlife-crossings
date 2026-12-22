@@ -61,8 +61,13 @@ fenced, and what it means for choosing places, is in [RESEARCH.md](RESEARCH.md).
 - **For the other roads, nobody knows yet.** We found no test of speed limits, signs, lighting,
   reflectors or roadside planting for raccoons or skunks on city streets. For other animals,
   lower limits alone and warning signs mostly do little; making cars really slow down looks promising
-  but has barely been tested. Toronto lowered the limit on many of its big roads from the end
-  of 2019. Whether that saved animals is what we'll test next; the plan is in FINDINGS.md.
+  but has barely been tested.
+- **Did 50 km/h instead of 60 save animals? We can't tell.** Toronto lowered the limit on about
+  277 km of its big roads (divided roads counted twice) from the end of 2019. There the reports of dead animals ended up 12%
+  lower than on roads that kept their limit, but that could still be chance (0.88 times;
+  0.76 to 1.01). Cars got slower on the other roads too, so the new signs account for only
+  about 2 km/h. A large effect, such as a third fewer, can be ruled out. We fixed the method in
+  public before looking at the answer.
 
 ## About this project
 

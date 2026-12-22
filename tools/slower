@@ -376,6 +376,8 @@ def main(argv):
     line("changed in 2019 only, pandemic included (2020 to 2025)",
          compare([u for u in whole if u.early or u.group == "unchanged"], "changed", WITH_PANDEMIC, boot, rng))
     line("small corners nearby (should be 1)", compare(small, "changed", MAIN, boot, rng))
+    line("major against major, minor against minor (added later)",      # after the answer was seen: see FINDINGS.md
+         compare([u._replace(district=(u.district, u.road_class)) for u in whole], "changed", MAIN, boot, rng))
     line("SECOND TEST: roads changed in 2016, after: 2017 to Oct 2019", compare(whole, "first", FIRST, boot, rng))
     line("small corners near those (should be 1)", compare(small, "first", FIRST, boot, rng))
     print("\n  events a year on changed and on unchanged roads, and one over the other, with 2013 to 2018 together set to 1")

@@ -598,7 +598,7 @@ Open questions, updated:
   where: address reports by postal area against the length of arterial road in it.
 - The same records for other cities: ask them.
 
-## 2026-12-22: a test Toronto has already run (plan, no result yet)
+## 2026-12-22: a test Toronto has already run (the plan; the answer is in the next section)
 
 The research on roads that can't be fenced ([RESEARCH.md](RESEARCH.md)) has no test of any
 measure for raccoons or skunks on city streets. But Toronto lowered the speed limit on
@@ -702,3 +702,77 @@ shown.
 What we expect, for the record: not much. Elsewhere, lower limits without anything else
 have slowed cars by only a few km/h, and in our own numbers faster streets that are
 equally busy didn't have more events.
+
+## 2026-12-22: did 50 km/h instead of 60 save animals? We can't tell
+
+This is the answer to the plan above. The plan, the program and its tests were finished
+and public before the answer was looked at. By the rule set beforehand it is **"can't
+tell"**: on the roads that went from 60 to 50 km/h the number of events ended up 12% lower
+than on the roads that kept their limit (0.88 times; 95% interval 0.76 to 1.01). The
+interval still includes 1, no difference, if only just. A fall of up to a quarter fits the
+data, and so does none at all.
+
+**First, did the cars slow down?** Yes, but not only there. The City has measured speeds
+both before (2013 to October 2019) and after (since 2022) on 33 stretches that changed and
+on 76 that didn't:
+
+| | before | after | change |
+|---|---|---|---|
+| went from 60 to 50 | 57.6 km/h | 50.4 km/h | -7.2 |
+| kept their limit | 50.7 km/h | 45.6 km/h | -5.0 |
+
+So the lower limit seems to account for only about 2 km/h (0.2 to 4.3). Why cars got
+slower everywhere we don't know: speed cameras, fuller roads, or how and where the City
+counts. For our question it means that the two groups of roads differ less than the signs
+suggest, and so there is less to see.
+
+**Then the animals.** 1,405 corners on changed roads, 3,942 on unchanged ones, events
+before (January 2013 to October 2019) and after (2022 to 2025). Below 1 means fewer on the
+changed roads:
+
+| comparison | ratio | 95% interval |
+|---|---|---|
+| **main: district by district** | **0.88** | **0.76 to 1.01** |
+| without districts | 0.86 | 0.76 to 0.97 |
+| against the roads that stayed at 60 only | 0.93 | 0.69 to 1.42 |
+| major arterials only | 0.91 | 0.74 to 1.11 |
+| minor arterials only | 1.06 | 0.82 to 1.34 |
+| mixed corners too, shared out | 0.91 | 0.82 to 1.00 |
+| changed in 2019 only, with the pandemic | 0.87 | 0.75 to 1.00 |
+| second test: the roads changed in 2016 | 1.07 | 0.74 to 1.50 |
+
+The checks held. The pretended change in 2017 shows nothing (0.99; 0.87 to 1.14), and the
+small corners nearby didn't change with the big roads (1.06; 0.78 to 1.34), though they
+are few and swing a lot. When whole streets were called "changed" at random, 200 times,
+the main interval left out 1 in 2.5% of them, so it isn't too narrow.
+
+**Why we don't call it a small success.** Most versions lean the same way, and one of them
+leaves out 1. But that one wasn't the main one, and picking it now is exactly what the
+plan was meant to prevent. There are also two reasons to expect that the true number is
+nearer to 1:
+- **The kind of road.** After seeing the answer we noticed that the main comparison didn't
+  do what step 1 of the plan says: compare roads of the same class. The changed roads are
+  mostly major arterials, and major and minor ones moved differently. With major held
+  against major and minor against minor it is 0.93 (0.77 to 1.10). This version was added
+  afterwards, so it counts as a remark, not as the result.
+- **The second test**, the one without a pandemic in it, shows nothing. But it is small:
+  it would have missed anything but a very large fall.
+
+**What could have been seen.** A fall of about 18% or more would have shown four times out
+of five. For 2 km/h that is a lot to ask. The test could rule out a miracle, and it did:
+50 km/h signs didn't halve these deaths, or cut them by a third.
+
+What this doesn't say: that slower cars don't help. The signs changed the speed too
+little, compared with the other roads, to find that out. And as before: these are reports,
+not deaths, and the City didn't choose the roads at random.
+
+How it was made: `tools/limits` reads the limit of every stretch, day by day, out of 767
+records of the by-law. In 5 of them one end couldn't be found, and 31 km of 1,148 km of
+arterials stay unclear; those are left out. `tools/slower` makes the comparison.
+
+Open questions, updated:
+- The same test with more years. The interval will narrow slowly; it is worth running
+  again in a few years.
+- Places where cars were *really* slowed down (speed humps, narrower lanes). The City may
+  have the dates that are missing from its list.
+- Where along the stretch do the animals lie? The City may know.
