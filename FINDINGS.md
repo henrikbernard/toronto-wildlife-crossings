@@ -588,8 +588,8 @@ What this can't say, beyond the above:
 
 Open questions, updated:
 - Where along the stretch do the animals lie? (See above; the City may know.)
-- What reduces deaths on the roads that can't be fenced? The research on speed, signs in
-  season, lighting and verges, read as carefully as the research on fences.
+- ~~What reduces deaths on the roads that can't be fenced?~~ Read on 2026-12-22, see
+  [RESEARCH.md](RESEARCH.md) and the next section.
 - Look at the top stretches on the ground or on street-level imagery: fences, walls,
   guardrails already there, the bridge or culvert underneath, paths worn by animals.
 - Names that changed in the city's records: find the pairs that took over from each other.
@@ -597,3 +597,51 @@ Open questions, updated:
 - Tell road deaths from other deaths. The calendar is one handle; a second could be
   where: address reports by postal area against the length of arterial road in it.
 - The same records for other cities: ask them.
+
+## 2026-12-22: a test Toronto has already run (plan, no result yet)
+
+The research on roads that can't be fenced ([RESEARCH.md](RESEARCH.md)) has no test of any
+measure for raccoons or skunks on city streets. But Toronto lowered the speed limit on
+many arterials from 60 to 50 km/h, starting at the end of 2019, and the City publishes
+which stretches and when. **Did the reports of dead animals fall there, compared with
+arterials whose limit didn't change?**
+
+This plan was written before any result was looked at, so that the answer can't choose the
+method. All we have looked at is the form of the by-law data (one record per stretch:
+street, from and to, limit, dates of each change) and, in the sections above, the reports
+as a whole.
+
+1. **Roads.** Changed: arterial segments whose limit went from 60 to 50 km/h. Unchanged:
+   segments of the same class whose limit stayed the same throughout. Anything unclear in
+   the by-law data is left out, and we say how much that was.
+2. **First, did the cars slow down?** From the City's own speed counts on those roads,
+   before and after. If they hardly did, a change in deaths can't be put down to the
+   limit.
+3. **Then the animals.** Events per year, after against before, on changed roads, divided
+   by the same on unchanged roads. The 95% interval comes from resampling whole streets,
+   not single events. Major and minor arterials are also shown apart.
+4. **The pandemic began about three months after the first signs changed.** The main
+   comparison leaves out March 2020 to December 2021. The version that keeps them is shown
+   beside it.
+5. **Checks that must hold, or the result isn't believed.** From 2013 to 2019 both groups
+   must move alike. And a pretended change at the start of 2017, using only the years
+   before the real one, must show nothing.
+6. **What could be seen at all.** How large a fall the data could detect is worked out
+   from the years before 2019, before step 3.
+7. **Whatever comes out is published**, including "no difference" and "can't tell".
+
+What it can't settle: the roads weren't picked at random (the City made exceptions, for
+example in industrial areas), and these are reports, not deaths.
+
+Two other things the City did, looked at and put aside for now:
+- **Speed humps.** The City's list has 1,235 places, but only 197 with a date. 71 of those
+  are from 2025, too recent, and nearly all the others are from before our data starts.
+  The City may have the missing dates.
+- **Raccoon-resistant green bins**, handed out district by district from spring 2016 to
+  late 2017 (news reports). Less food might mean fewer raccoons at the roadside. But a
+  researcher who weighed dead raccoons before and after found them no lighter (news
+  reports), so we expect little.
+
+Open questions, updated:
+- The test above.
+- Where along the stretch do the animals lie? The City may know.

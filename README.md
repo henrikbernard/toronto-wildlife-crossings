@@ -41,8 +41,8 @@ and caveats are in [FINDINGS.md](FINDINGS.md).
 
 These are reports, not deaths: the data has no species and no cause of death.
 
-What the published research says about fences and crossings, and what it means for
-choosing places, is in [RESEARCH.md](RESEARCH.md).
+What the published research says about fences, crossings and the roads that can't be
+fenced, and what it means for choosing places, is in [RESEARCH.md](RESEARCH.md).
 
 - **Where a fence could go.** An intersection can't be fenced, so we ranked the stretches
   of arterial road between gaps (side streets, lanes, trails) that run along a ravine.
@@ -58,6 +58,11 @@ choosing places, is in [RESEARCH.md](RESEARCH.md).
   once would probably show their effect in about three years; one fence usually wouldn't,
   even after six. The first thing to find out, before any fence, is where exactly along
   these stretches the animals lie.
+- **For the other roads, nobody knows yet.** We found no test of speed limits, signs, lighting,
+  reflectors or roadside planting for raccoons or skunks on city streets. For other animals,
+  lower limits alone and warning signs mostly do little; making cars really slow down looks promising
+  but has barely been tested. Toronto lowered the limit on many of its big roads from the end
+  of 2019. Whether that saved animals is what we'll test next; the plan is in FINDINGS.md.
 
 ## About this project
 
