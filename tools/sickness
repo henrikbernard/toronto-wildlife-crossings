@@ -20,8 +20,9 @@ What should follow it, or not:
   arterial, collector, local
               events at intersections of streets, as in tools/seasons: reports at one crossing
               less than N days apart count once, and a divided road shares them
-  pets        domestic animals reported dead at an address: they don't catch the raccoons'
-              wave, so they show how much is only a matter of how eagerly people report
+  pets        domestic animals reported dead at an address: they hardly share the raccoons'
+              wave (cats don't get distemper; dogs can, but are usually vaccinated), so they
+              show how much is only a matter of how eagerly people report
   expressway  "Dead Animal On Expressway" requests (few)
 
 The number. For each group, deaths in an area and month are Poisson with mean
@@ -338,10 +339,10 @@ def untied(p, counts):
         if math.isnan(b):
             return {}
         if abs(b) < 1e-5:
-            break
+            return counts
         # once isn't quite enough: dividing the counts also shifts how much each of them weighs
         counts = {k: n * math.exp(-b * p.x(*k)) for k, n in counts.items()}
-    return counts
+    return {}      # it doesn't settle: better no check than one that says too much
 
 
 def partners(p, rng):
@@ -403,6 +404,24 @@ def made_up(p, counts, address):
         out[true] = ((statistics.median(g[0] for g in mine), sum(g[1] for g in mine) / many[true], sum(g[2] for g in mine) / many[true])
                      if mine else (math.nan, 0.0, 0.0))
     return out
+
+
+def without_noise(p, counts, times=12):
+    """(b, b as it would be if the sick reports were so many that chance played no part in them).
+    Half of the reports, picked at random, have twice the noise. With B the true value, V the real
+    spread of sickness and v the noise, b = B V / (V + v) and half the reports give B V / (V + 2v),
+    so 1 / B = 2 / b - 1 / half. That holds as long as most months have more than a few reports."""
+    rng, whole, halves = random.Random(SEED), p.sick, []
+    b = p.slope(counts)
+    try:
+        for _ in range(times):
+            p.sick = {k: sum(rng.random() < 0.5 for _ in range(n)) for k, n in whole.items()}
+            halves.append(p.slope(counts))
+    finally:
+        p.sick = whole
+    half = min(statistics.fmean(halves), b)      # noise can't raise b: more than b is only chance
+    # where half of the reports leave little more than half of b, it is nearly all noise: no number
+    return b, 1 / (2 / b - 1 / half) if b > 0 and half > 0.6 * b else math.nan
 
 
 class Follow:
@@ -540,6 +559,11 @@ def main(argv):
     print("\n  b: " + ", ".join(f"{g} {main_run.b(g)[0]:.2f} ({main_run.b(g)[1]:.2f} to {main_run.b(g)[2]:.2f})"
                                for g in ("address", "arterial", "collector", "local", "expressway")))
     print("\n  verdict, by the rule in the plan: " + verdict(*result[1:]))
+
+    print("\n5. Added after the answer was seen: how much is that? Twice as many sick reports go with")
+    for name in ("address", "arterial", "local", "expressway", "pets"):
+        b, clean = without_noise(p, p.deaths[name])
+        print(f"  {name:12s} {2 ** b - 1:+4.0%} deaths (b {b:.2f}); without counting noise in the sick reports {2 ** clean - 1:+4.0%} (b {clean:.2f})")
     return 0
 
 

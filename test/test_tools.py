@@ -2013,6 +2013,19 @@ class Sickness(unittest.TestCase):
         with self.assertRaises(ZeroDivisionError):
             lib.spread(lambda x: 1 / x, [1, 0, 2])
 
+    def test_without_noise(self):
+        # few sick reports: b comes out too low, and the correction brings it back
+        rng, years = random.Random(12), range(2013, 2021)
+        true = {(u, y, m): 12 * math.exp(rng.gauss(0, 0.5)) for u in "ABCDEFGH" for y in years for m in range(1, 13)}
+        sick = {k: sum(rng.random() < 0.01 for _ in range(round(100 * v))) for k, v in true.items()}
+        p = sickness.Panel(sick, {}, {(y, m) for y in years for m in range(1, 13)})
+        b, clean = sickness.without_noise(p, {k: 50 * v ** 0.6 for k, v in true.items()})
+        self.assertLess(b, 0.5)
+        self.assertAlmostEqual(clean, 0.6, delta=0.06)
+        self.assertIs(p.sick, sick)
+        self.assertTrue(math.isnan(sickness.without_noise(p, {k: v ** -0.6 for k, v in true.items()})[1]))
+        self.assertTrue(math.isnan(sickness.without_noise(p, {})[1]))
+
     def test_the_same_group_has_r_one(self):
         p = self.made(0.6, noise=random.Random(6))
         r, low, high = sickness.Follow(p, 20).r("arterial")
@@ -2103,6 +2116,8 @@ class Sickness(unittest.TestCase):
             self.assertEqual(code, 0)
             self.assertTrue(shown.startswith(out[:out.index("  hidden")]))    # the same up to there
             self.assertIn("MAIN: intersections of arterial roads, by ward", shown)
+            self.assertIn("Added after the answer was seen", shown)
+            self.assertNotIn("Added after", out)
             self.assertIn("verdict", shown)
             self.assertIn("MAIN: intersections of arterial roads, by area", run(sickness, "--reveal", "--by", "area", *args)[1])
 

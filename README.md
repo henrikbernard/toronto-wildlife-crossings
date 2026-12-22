@@ -12,6 +12,13 @@ Started 2026-12-17. First step: look at data that already exists before building
 From Toronto's 311 requests to pick up dead wildlife, 2013 to 2026. Details, numbers
 and caveats are in [FINDINGS.md](FINDINGS.md).
 
+**Read this first: these may not all be road deaths.** When more wildlife is reported sick in
+a ward (often raccoons with distemper), deaths reported on its big roads rise too, 0.71 times as
+strongly as deaths at addresses do (0.52 to 0.90; 1 would mean just as strongly). By the rule
+we had fixed before looking, that means sickness may be behind a large part of them. Our rough
+guess, made after seeing the answer, is about a quarter; it could be more or less. Some of
+these animals may have been hit *because* they were sick.
+
 - **The same intersections come back year after year.** Split the years into two
   halves that share no reports: 69 of the 100 busiest intersections of one half are
   among the busiest of the other. Chance would give about 1.
@@ -52,7 +59,8 @@ fenced, and what it means for choosing places, is in [RESEARCH.md](RESEARCH.md).
 - **What a fence would save, honestly.** If fences worked for these animals as they do on
   average elsewhere, one fence would save at best one or two *reported* animals a year,
   and the best 25 stretches together about 1% of what is reported on big roads. The
-  deaths are spread out.
+  deaths are spread out. And that assumes every one of these animals was hit by a car, which
+  nobody knows.
 - **One fence can't prove itself.** The worst places get somewhat better on their own, so
   a before-and-after comparison flatters any fence. Judged by 311 reports, five fences at
   once would probably show their effect in about three years; one fence usually wouldn't,
@@ -103,7 +111,8 @@ What it does not have:
   were about raccoons (Global News, 2024-05-09). Even if all the others were dead animals,
   that leaves at least three quarters of the dead ones. It is one estimate, for four
   months, for the whole city; on big roads the mix may differ.
-- **Cause.** Hit by a car, or sick and died beside the road: no difference here.
+- **Cause.** Hit by a car, sick and died beside the road, or hit because it was sick: no
+  difference here (see "Read this first").
 - **Time of death.** Only when somebody reported it, mostly in the morning.
 - **A road, necessarily.** Some "intersections" are two park trails.
 - **An intersection, necessarily.** A third of the places in the city's intersection

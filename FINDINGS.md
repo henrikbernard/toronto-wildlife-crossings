@@ -881,3 +881,85 @@ a *different* year. One of the reviewers (Gemini) noticed that this lets the rea
 shine through a little, upside down: the table showed -0.03 where it should have shown 0,
 which hints at an r of very roughly 0.4, give or take 0.3. That is fixed, and none of the
 rules was changed because of it. But we did see that hint before writing this change.
+
+## 2026-12-22: road deaths, or sick animals? Sickness plays a part
+
+**The verdict, by the rule fixed beforehand: a large part of the deaths reported at
+corners of big roads may belong to the waves of sickness.** When sickness rises in a ward,
+deaths on its big roads rise too, 0.71 times as strongly as deaths at addresses do (95%
+interval 0.52 to 0.90). We had hoped for a number near 0. It isn't.
+
+With the wards and the years 2013 to 2026, all checks were passed before we looked: deaths
+at addresses follow sickness (b = 0.24, 0.18 to 0.29), pets much less (0.07), false alarms
+came in 2% of 200 tries, and a true r of 0 would have been put below 0.5 in 98.9% of
+1,000.
+
+| compared with deaths at addresses (1 = follows sickness as much) | r | 95% interval |
+|---|---|---|
+| **main: corners of big roads, by ward** | **0.71** | **0.52 to 0.90** |
+| major arterials only | 0.71 | 0.47 to 0.96 |
+| collector streets | 0.86 | 0.49 to 1.29 |
+| local streets | 0.86 | 0.51 to 1.29 |
+| expressways | 0.72 | -0.03 to 1.46 |
+| pets at addresses | 0.29 | 0.03 to 0.65 |
+| big roads, by area | 0.68 | 0.46 to 0.87 |
+| big roads, slow drifts in each ward taken out | 0.66 | 0.45 to 0.88 |
+| big roads, without cancelled requests | 0.71 | 0.53 to 0.90 |
+| big roads, sickness of this month and the last | 0.71 | 0.51 to 0.89 |
+
+Every version lands between 0.66 and 0.71. The lower end is close to 0.5, and in three
+versions a little below it, so "above a half" is a narrow pass; "not 0" is not. Corners of
+local streets seem to follow sickness nearly as much as addresses do, which speaks against
+the idea that big roads follow it less only because they are corners; but their interval
+is wide.
+
+**How much is it, then?** This part was added after seeing the answer, so it counts as a
+remark. r only says how big roads compare with addresses, and deaths at addresses don't
+follow sickness very closely either. Where the sick reports double, deaths at addresses go
+up by about 24% and those on big roads by about 17% (with the counting noise in the sick
+reports taken out; 18% and 12% as counted). Suppose that sick reports grow in step with
+the number of sick animals, and that deaths answer to them in the same way in every month.
+Then sickness would be behind roughly b of the deaths: **about a quarter on big roads, and
+a third at addresses.** With its interval, the first is anything between a tenth and a
+third, and neither assumption is certain. If a wave makes people call more often about
+each sick animal, or if there is a season when sickness kills many but hardly changes from
+year to year, the true share is larger; if part of the link comes from something else (see
+below), it is smaller. So a quarter is a rough guess and not a limit. If every animal
+found dead in a garden had been sick, it would be around 0.7.
+
+**What it doesn't say.**
+- Not that these animals weren't hit. A sick raccoon wanders into traffic, in daylight,
+  without fear. In theory every one of them could have been killed by a car, some of them
+  because they were sick. Expressways, where one would expect hardly anything but cars to
+  kill, follow sickness about as much (0.72), though so uncertainly that it proves
+  nothing.
+- Not that sickness itself is behind all of the link. Where there are more raccoons, there
+  are more sick ones and more on the road, even if none of those was sick. That makes r
+  larger. And people who call about one thing call about another: dead pets still follow a
+  little (0.29), although cats don't get distemper and dogs are usually vaccinated. That
+  can push r either way.
+
+**What it changes.**
+- We should no longer write "road deaths" for what are reports of dead animals near a
+  road.
+- What a fence could save (`tools/pilot`) was already little, and it may be less than
+  that: a fence doesn't cure anyone. Those numbers assumed that every animal had been hit.
+- The places on the shortlist stay: nearly all had an event in every single year, with a
+  wave or without. But whether sickness strikes more at certain corners, close to where
+  many raccoons live, this test can't say, and whoever goes to look should keep it in
+  mind.
+- In a year with a wave, more deaths on a road say little about the road. Any
+  before-and-after comparison, a fence, a lower limit, needs a comparison group from the
+  same wards.
+
+**What is still open.** How many of the animals picked up from big roads were sick is a
+question for somebody who examines them. We found no study that did. The City picks them
+up; a hundred of them, looked at by a wildlife lab in a year with a wave, would settle
+more than this file ever can.
+
+How it was made: `tools/extract` now also collects the requests about sick or injured
+animals, and `tools/sickness` makes the comparison. The plan, its one change and the
+finished program were public before the answer was known (three commits of the same day).
+Two other AI models reviewed it in three rounds before that and found real mistakes, among
+them the leak described above. The part "how much is it" came afterwards; in a fourth
+round they toned down several sentences of this text that claimed too much.
