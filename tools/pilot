@@ -1,0 +1,341 @@
+#!/usr/bin/env python3
+"""What would a fence save on each stretch, and could anyone tell that it worked?
+
+Usage: python3 -I tools/pilot [--effect F] [--sims N] [--seed N] [--top N] [data_dir]
+       (defaults: 0.54, 4000, 1, top 15)
+Reads  data/stretches.csv and data/stretch_events.csv (tools/stretches; run it with its
+       default years, or at least with full calendar years)
+Writes data/pilot.csv: forecast_rank, rank, street, from, to, length_m, past_per_year,
+       forecast_per_year, low, high, last3_per_year, saved_low, saved_high, address_share,
+       passage, lat, lon, ids
+
+1. The forecast. tools/stretches ranks by what happened, and the top of any such list is
+part luck: a stretch that had a bad run looks worse than it is, and the next years bring
+fewer events whether or not anyone builds a fence. So each ranked stretch's rate (events
+per km a year) is pulled towards the average of all ranked stretches, the more so the
+less road and the fewer years it rests on (empirical Bayes, the usual method in road
+safety). Years are weighed by how many events all arterial stretches had in them, so a year
+with few reports everywhere counts as a small year, not as a safe one.
+   The forecast is tested on the past: made from the first years only, and held against
+what came afterwards. The number of events in the whole city in those later years is taken
+as known, so this tests how the stretches compare, not how many reports the city gets.
+
+2. The saving. --effect is the share of deaths a fence prevents: 0.54 is what fences
+averaged in a review of 50 studies (RESEARCH.md). saved_high is that share of the whole
+forecast. A fence can't reach animals killed at the corner, the gap it must leave, and
+most reports name a corner without saying on which side of it the animal lay. So saved_low
+is the same for only the part of the past events named at places inside the stretch, which
+surely lay along it. If a fence did here what fences did on average, the number would lie
+between the two. Whether it would, nobody knows: fences haven't been tested for raccoons,
+skunks or squirrels, and deaths move to the ends of a fence. And events are reports, so
+animals nobody reported are in neither number.
+
+3. The proof. How sure could one be, after some years, that a fence worked? Every span
+of the past is used as if fences had been put up at its start, on stretches picked from
+the 25 with the highest forecast, and each event after that is taken away with the
+chance --effect. How far a forecast can miss has two parts: the swings from year to year,
+and drift (places change on their own: a new shop, a closed trail, somebody who stops
+reporting). The drift is measured on the past too, from how much further the forecasts
+missed than the swings explain. The bar is set by the past as well: the same trials are run
+with no fence at all, and fences count as shown to work only if events fell short of their
+forecast by more than in 95 of 100 of those (and never by less than theory asks for). Without
+that, places that went quiet on their own would pass for a success more often than they
+should. The spans overlap and there are few of them, so the chances are rough.
+
+low and high: the range the yearly average of the next 5 years should fall in 9 times out
+of 10, if nothing is built and the city gets as many reports as in an average year. How
+often the past fell inside such a range is printed as a check, a mild one, since the drift
+was measured on the same years. Empty if the past is too short to measure five years of
+drift.
+"""
+import collections, csv, datetime, math, os, random, sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+OUT = ["forecast_rank", "rank", "street", "from", "to", "length_m", "past_per_year", "forecast_per_year", "low", "high",
+       "last3_per_year", "saved_low", "saved_high", "address_share", "passage", "lat", "lon", "ids"]
+MIN_TRAIN = 5            # years of past a forecast needs
+SPANS = (1, 2, 3, 4, 5, 6)      # years after the fence
+AHEAD = 5                # years the forecast range is for
+FENCES = (1, 2, 3, 5, 10)
+POOL = 25                # fences are put on stretches among this many of the highest forecasts
+DRIFT_TOP = 50           # drift is measured on this many of them
+Z = 1.645                # of a normal curve: 95 in 100 lie below it, 90 in 100 between it and its mirror
+
+
+def read_stretches(data):
+    """(ranked stretches, Counter {year: events on all arterial stretches}, first year, last year).
+    In order of their ids, which says nothing about their events: ties are broken by it."""
+    ranked, listed = {}, {}
+    with open(os.path.join(data, "stretches.csv"), newline="", encoding="utf-8") as fh:
+        for r in csv.DictReader(fh):
+            listed[r["ids"]] = float(r["events"])
+            if r["rank"]:
+                km = float(r["length_m"]) / 1000
+                if not km > 0:
+                    raise ValueError(f"stretch {r['ids']} has no length")
+                ranked[r["ids"]] = {"row": r, "km": km, "events": []}
+    total, sums = collections.Counter(), collections.Counter()
+    with open(os.path.join(data, "stretch_events.csv"), newline="", encoding="utf-8") as fh:
+        for r in csv.DictReader(fh):
+            year, share = datetime.datetime.fromisoformat(r["event"]).year, float(r["share"])
+            if not 0 < share <= 1:
+                raise ValueError(f"an event's share is {share}")
+            total[year] += share
+            sums[r["ids"]] += share
+            if r["ids"] in ranked:
+                ranked[r["ids"]]["events"].append((year, share, r["event"]))
+    if not total:
+        raise ValueError("stretch_events.csv has no events")
+    empty = [y for y in range(min(total), max(total) + 1) if y not in total]
+    if empty:
+        raise ValueError(f"no events at all in {', '.join(map(str, empty))}")
+    # the two files come from one run of tools/stretches, or the forecasts mean nothing
+    for ids in listed.keys() | sums.keys():
+        if ids not in listed or not abs(sums[ids] - listed[ids]) <= 0.02:
+            raise ValueError(f"stretches.csv and stretch_events.csv disagree on stretch {ids}: run tools/stretches again")
+    return [ranked[ids] for ids in sorted(ranked)], total, min(total), max(total)
+
+
+def forecast(cands, total, train, after):
+    """For each candidate, from the years in `train`, what to expect in the years `after`:
+    [{"rate": events per km in an average training year, "mean": events expected,
+      "chance": variance of the count about that, "came": [(event, share)] that came,
+      "sum": their sum}].
+    `after` may lie in the future: then its years count as average training years."""
+    base = sum(total[y] for y in train) / len(train)
+    if not base:
+        raise ValueError("no events in the years to learn from")
+    size = {y: total[y] / base for y in train}          # how much a year counts
+    t = sum(size.values())                               # = the number of years
+    k = sum(total[y] / base if y in total else 1.0 for y in after)
+    past = [sum(s for y, s, _ in c["events"] if y in size) for c in cands]
+    weight = [c["km"] * t for c in cands]
+    mu = sum(past) / sum(weight)
+    raw = [p / w for p, w in zip(past, weight)]
+    # how much one stretch's rate swings from year to year, per km (Buhlmann-Straub): chance,
+    # and whatever else comes and goes
+    swing = 0.0
+    for c, r in zip(cands, raw):
+        by = collections.Counter()
+        for y, s, _ in c["events"]:
+            by[y] += s
+        swing += sum(c["km"] * size[y] * (by[y] / (c["km"] * size[y]) - r) ** 2 for y in size if size[y])
+    swing /= len(cands) * (len(size) - 1)
+    plain = sum(raw) / len(raw)                           # each stretch counts once here, as in swing
+    phi = swing / plain if plain else 1.0                 # the same per event: busier stretches swing more
+    luck = [phi * mu / w for w in weight]                # variance of raw that this gives at the average rate
+    # how much the stretches really differ: what the swings leave of their spread
+    all_w = sum(weight)
+    room = all_w - sum(w * w for w in weight) / all_w     # 0 for a single stretch: nothing to compare it with
+    spread = sum(w * (r - mu) ** 2 for w, r in zip(weight, raw))
+    between = max(0.0, (spread - (len(cands) - 1) * swing) / room) if room > 1e-9 * all_w else 0.0
+    out = []
+    for c, r, v in zip(cands, raw, luck):
+        keep = between / (between + v) if between + v > 0 else 0.0
+        rate = mu + keep * (r - mu)
+        span = c["km"] * k
+        came = [(e, s) for y, s, e in c["events"] if y in after]
+        # what the past leaves open about the rate itself; like the swings, more for busier stretches
+        unsure = between * (1 - keep) * (rate / mu if mu else 1.0)
+        out.append({"rate": rate, "past": r, "mean": rate * span,
+                    "chance": span * span * unsure + phi * rate * span,
+                    "came": came, "sum": sum(s for _, s in came)})
+    return out
+
+
+def best(got, n):
+    """Indices of the n highest forecasts."""
+    return sorted(range(len(got)), key=lambda i: (-got[i]["rate"], i))[:n]
+
+
+def tests(first, last, span):
+    """[(years to learn from, years after)] for every span of that many years in the past."""
+    return [(range(first, y), range(y, y + span)) for y in range(first + MIN_TRAIN, last - span + 2)]
+
+
+def drift(cands, total, first, last, span):
+    """How far places move on their own, as a share of what was forecast (a standard
+    deviation), beyond what chance explains."""
+    extra = []
+    for train, after in tests(first, last, span):
+        got = forecast(cands, total, train, after)
+        top = [got[i] for i in best(got, DRIFT_TOP)]
+        scale = sum(g["mean"] ** 2 for g in top)
+        if scale:
+            extra.append(sum((g["sum"] - g["mean"]) ** 2 - g["chance"] for g in top) / scale)
+    return math.sqrt(max(0.0, sum(extra) / len(extra))) if extra else float("nan")
+
+
+def reach(g, moves):
+    """The range that what comes should fall in, 9 times out of 10."""
+    half = Z * math.sqrt(g["chance"] + (moves * g["mean"]) ** 2)
+    return max(0.0, g["mean"] - half), g["mean"] + half
+
+
+def inside(cands, total, first, last, span, moves, n):
+    """How often what came did fall in that range, on the n highest forecasts of every span."""
+    hits = seen = 0
+    for train, after in tests(first, last, span):
+        got = forecast(cands, total, train, after)
+        for i in best(got, n):
+            low, high = reach(got[i], moves)
+            hits += low - 1e-9 <= got[i]["sum"] <= high + 1e-9
+            seen += 1
+    return hits / seen if seen else float("nan")
+
+
+def shortfall(chosen, came, moves):
+    """How far fewer events came than forecast, in standard deviations of the forecast.
+    (Neighbours share events, so their sum varies a little more than this says. The bar
+    comes from trials on the same stretches, so it makes up for that.)"""
+    less = sum(g["mean"] for g in chosen) - came
+    var = sum(g["chance"] + (moves * g["mean"]) ** 2 for g in chosen)
+    if var > 0:
+        return less / math.sqrt(var)
+    return math.copysign(math.inf, less) if abs(less) > 1e-9 else 0.0
+
+
+def trials(past, fences, effect, moves, sims, rng):
+    """The shortfall on `fences` stretches after fences preventing `effect`, many times over.
+    An event two of the stretches share is prevented in both or in neither."""
+    out = []
+    for got in past:
+        pool = best(got, POOL)
+        for _ in range(max(1, sims // len(past))):
+            chosen = [got[i] for i in rng.sample(pool, fences)]
+            spared, came = {}, 0.0
+            for g in chosen:
+                for event, s in g["came"]:
+                    if event not in spared:
+                        spared[event] = rng.random() < effect
+                    if not spared[event]:
+                        came += s
+            out.append(shortfall(chosen, came, moves))
+    return out
+
+
+def bar(nothing):
+    """The shortfall that 95 of 100 trials without a fence stay at or below, and at least Z."""
+    return max(Z, sorted(nothing)[math.ceil(0.95 * len(nothing)) - 1])
+
+
+def at_best(effect, moves):
+    """The chance for one fence if the swings from year to year played no part and only the
+    drift stayed. (What comes is mean * (1 - effect) * (1 + drift), drift normal, never below 0.)"""
+    if Z * moves >= 1:               # places move so much that even no deaths at all prove nothing
+        return 0.0
+    if moves <= 0 or effect >= 1:
+        return 1.0
+    x = (effect - Z * moves) / ((1 - effect) * moves)
+    return 0.5 * (1 + math.erf(x / math.sqrt(2)))
+
+
+def main(argv):
+    opts = {"--effect": 0.54, "--sims": 4000, "--seed": 1, "--top": 15}
+    args, data = argv[1:], None
+    while args:
+        a = args.pop(0)
+        if a in opts:
+            try:
+                opts[a] = float(args.pop(0)) if a == "--effect" else int(args.pop(0))
+            except (IndexError, ValueError):
+                print(f"{a} needs a number", file=sys.stderr)
+                return 1
+        elif data is None and not a.startswith("-"):
+            data = a
+        else:
+            print(__doc__, file=sys.stderr)
+            return 1
+    effect, sims, top = opts["--effect"], opts["--sims"], opts["--top"]
+    if not (0 < effect <= 1 and 100 <= sims <= 1000000 and 1 <= top <= 1000):
+        print("--effect above 0 and up to 1, --sims between 100 and 1000000, --top between 1 and 1000", file=sys.stderr)
+        return 1
+    if data is None:
+        data = os.path.join(HERE, "..", "data")
+    try:
+        cands, total, first, last = read_stretches(data)
+    except (OSError, ValueError, KeyError, TypeError, csv.Error) as e:      # TypeError: a row cut short
+        print(f"could not read the inputs: {e} (run tools/stretches first)", file=sys.stderr)
+        return 1
+    years = last - first + 1
+    if not any(c["events"] for c in cands) or years < MIN_TRAIN:
+        print(f"too little to go on: {sum(bool(c['events']) for c in cands)} ranked stretches with events, {years} years (at least {MIN_TRAIN} needed)", file=sys.stderr)
+        return 1
+
+    moves5 = drift(cands, total, first, last, AHEAD)      # nan if the past is too short
+    ahead = range(last + 1, last + 1 + AHEAD)
+    now = forecast(cands, total, range(first, last + 1), ahead)
+    order = best(now, len(now))
+    # events are given per calendar year as the city had them, an average year being 1
+    out = os.path.join(data, "pilot.csv")
+    lines, saved = [], []
+    with open(out + ".part", "w", newline="", encoding="utf-8") as fh:
+        w = csv.writer(fh)
+        w.writerow(OUT)
+        for n, i in enumerate(order, 1):
+            c, g, r = cands[i], now[i], cands[i]["row"]
+            a_year = g["mean"] / len(ahead)
+            low, high = ("", "") if math.isnan(moves5) else (f"{x / len(ahead):.2f}" for x in reach(g, moves5))
+            recent = sum(s for y, s, _ in c["events"] if y > last - 3) / 3
+            along = min(1.0, float(r["mid_events"] or 0) / float(r["events"])) if float(r["events"]) else 0.0
+            saved.append((a_year, effect * a_year * along, effect * a_year, c["km"]))
+            line = [n, r["rank"], r["street"], r["from"], r["to"], r["length_m"], f"{sum(s for _, s, _ in c['events']) / years:.2f}",
+                    f"{a_year:.2f}", low, high, f"{recent:.2f}", f"{saved[-1][1]:.2f}", f"{saved[-1][2]:.2f}", r["address_share"], r["passage"], r["lat"], r["lon"], r["ids"]]
+            w.writerow(line)
+            lines.append(line)
+    os.replace(out + ".part", out)
+
+    print(f"{len(cands)} ranked stretches, {sum(c['km'] for c in cands):.0f} km, {first}-{last}")
+    if years > MIN_TRAIN:
+        print("\nDoes the forecast hold? Events per km a year on the stretches with the highest past rate, "
+              "given the city's total in the later years:")
+        print(f"{'learnt from':>12s} {'held against':>13s} {'stretches':>10s} {'past':>6s} {'forecast':>9s} {'came':>6s}")
+        half = first + max(MIN_TRAIN, (years + 1) // 2)
+        for split in sorted({half, last - 2} if last - 2 >= first + MIN_TRAIN else {half}):
+            train, after = range(first, split), range(split, last + 1)
+            got = forecast(cands, total, train, after)
+            for n in (10, 25, 50):
+                if n > len(cands):
+                    continue
+                chosen = sorted(range(len(got)), key=lambda i: (-got[i]["past"], i))[:n]
+                km = sum(cands[i]["km"] for i in chosen)
+                k = sum(total[y] for y in after) / (sum(total[y] for y in train) / len(train))
+                print(f"{f'{first}-{split - 1}':>12s} {f'{split}-{last}':>13s} {n:10d} "
+                      f"{sum(got[i]['past'] * cands[i]['km'] for i in chosen) / km:6.2f} "
+                      f"{sum(got[i]['mean'] for i in chosen) / km / k:9.2f} {sum(got[i]['sum'] for i in chosen) / km / k:6.2f}")
+    if not math.isnan(moves5):
+        print(f"The range for {AHEAD} years ahead (9 in 10): in the past it held "
+              + ", ".join(f"{inside(cands, total, first, last, AHEAD, moves5, n):.0%} of the time on the first {n}" for n in (25, 50) if n <= len(cands))
+              + f", {inside(cands, total, first, last, AHEAD, moves5, len(cands)):.0%} on all")
+    print(f"\nThe highest forecasts, and what a fence that prevents {effect:.0%} would save there (events a year):")
+    print(f"{'':>3s} {'past':>5s} {'forecast':>9s} {'9 in 10':>12s} {'last 3':>7s} {'saved':>11s} {'length':>7s} {'addresses':>10s}   stretch (its place by past rate)")
+    for x in lines[:top]:
+        print(f"{x[0]:3d} {x[6]:>5s} {x[7]:>9s} {f'{x[8]}-{x[9]}' if x[8] else 'unknown':>12s} {x[10]:>7s} {f'{x[11]}-{x[12]}':>11s} {x[5]:>6s}m {float(x[13]):10.0%}   "
+              f"{x[2]}: {x[3]} to {x[4]} ({x[1]})")
+    everywhere = sum(total.values()) / years
+    for n in (5, 10, 25):
+        if n <= len(lines):
+            f, least, most, km = (sum(x) for x in zip(*saved[:n]))
+            print(f"all of the first {n}: {km:.1f} km of road, forecast {f:.1f} events a year, saved {least:.1f} to {most:.1f}: "
+                  f"at most {most / everywhere:.1%} of the {everywhere:.0f} a year on all arterial roads")
+    moves = {s: drift(cands, total, first, last, s) for s in SPANS}
+    spans = [s for s in SPANS if not math.isnan(moves[s])]
+    if spans and len(cands) >= max(FENCES):   # enough stretches to choose the most fences from
+        print(f"\nCould one tell? Chance that fences preventing {effect:.0%} are shown to work, by years since they were built")
+        print("  drift, beyond the swings from year to year: " + ", ".join(f"{s} y {moves[s]:.0%}" for s in spans))
+        past = {s: [forecast(cands, total, *t) for t in tests(first, last, s)] for s in spans}
+        rng = random.Random(opts["--seed"])
+        bars = {(f, s): bar(trials(past[s], f, 0.0, moves[s], sims, rng)) for f in FENCES for s in spans}
+        for title, e in ((f"preventing {effect:.0%} of all events there", effect),
+                         (f"preventing {effect / 2:.0%} of them (as if half lay at the corners, out of a fence's reach)", effect / 2)):
+            print(f"  {title}\n    {'fences':>6s} " + " ".join(f"{f'{s} y':>5s}" for s in spans))
+            for f in FENCES:
+                got = {s: trials(past[s], f, e, moves[s], sims, rng) for s in spans}
+                print(f"    {f:6d} " + " ".join(f"{sum(z > bars[f, s] for z in got[s]) / len(got[s]):5.0%}" for s in spans))
+        print(f"  one fence, judged by reports, if the swings played no part and only the drift stayed: {at_best(effect, moves[spans[-1]]):.0%}")
+    print("\nwrote", out)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

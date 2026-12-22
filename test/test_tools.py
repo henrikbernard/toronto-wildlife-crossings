@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Tests for the tools. Run: python3 -I test/test_tools.py"""
-import collections, contextlib, csv, datetime, importlib.machinery, importlib.util, io, json, math, os, statistics, struct, sys, tempfile, unittest, zipfile
+import collections, contextlib, csv, datetime, importlib.machinery, importlib.util, io, json, math, os, random, statistics, struct, sys, tempfile, unittest, zipfile
 
 sys.dont_write_bytecode = True  # loading tools/extract would otherwise leave tools/__pycache__
 
@@ -15,8 +15,8 @@ def load(name):
     return mod
 
 
-extract, hotspots, places, mapper, fetch, ravines, traffic, shortlist, passages, seasons, stretches = (
-    load(n) for n in ("extract", "hotspots", "places", "map", "fetch", "ravines", "traffic", "shortlist", "passages", "seasons", "stretches"))
+extract, hotspots, places, mapper, fetch, ravines, traffic, shortlist, passages, seasons, stretches, pilot = (
+    load(n) for n in ("extract", "hotspots", "places", "map", "fetch", "ravines", "traffic", "shortlist", "passages", "seasons", "stretches", "pilot"))
 HEAD = ",".join(extract.HEADER) + "\r\n"
 
 
@@ -1221,6 +1221,15 @@ class Stretches(unittest.TestCase):
             self.assertAlmostEqual(float(got[1][13]), 43.7, places=5)
             self.assertAlmostEqual(float(got[1][14]), -79.491, places=3)      # half way along, on the middle segment
             self.assertEqual(got[2][:4] + [got[2][12]], ["2", "Cross Ave", "Main St", "(street ends)", ""])
+            with open(os.path.join(d, "stretch_events.csv"), newline="") as fh:
+                each = list(csv.DictReader(fh))
+            self.assertEqual(list(each[0]), stretches.OUT_EVENTS)
+            by = collections.defaultdict(float)
+            for r in each:
+                by[r["ids"]] += float(r["share"])
+            for r in got[1:]:                                   # every event of every stretch, ranked or not
+                self.assertAlmostEqual(by[r[15]], float(r[5]), places=2)
+            self.assertEqual({datetime.datetime.fromisoformat(r["event"]).year for r in each}, {2020, 2021, 2022})
             left = {r[15]: r for r in got[3:]}
             self.assertEqual(sorted(left), ["11", "15"])
             self.assertEqual((left["11"][0], left["11"][4], left["11"][10], left["11"][11]), ("", "241", "", "1.00"))   # too short to measure
@@ -1237,6 +1246,215 @@ class Stretches(unittest.TestCase):
             code, _, err = run(stretches, d)
             self.assertEqual(code, 1)
             self.assertIn("centreline.csv lacks the column(s) geometry", err)
+
+
+class Pilot(unittest.TestCase):
+    @staticmethod
+    def city(rates, years, km=1.0):
+        """Stretches with the same number of events every year, and the city's totals."""
+        cands = [{"km": km, "events": [(y, 1.0, f"{i} {y} {j}") for y in years for j in range(n)]} for i, n in enumerate(rates)]
+        total = collections.Counter(y for c in cands for y, _, _ in c["events"])
+        return cands, total
+
+    def test_forecast_keeps_what_is_steady(self):
+        # no swings at all from year to year: every difference is real, nothing is pulled in
+        cands, total = self.city([1, 2, 6], range(2000, 2010))
+        got = pilot.forecast(cands, total, range(2000, 2008), range(2008, 2010))
+        for g, n in zip(got, (1, 2, 6)):
+            self.assertAlmostEqual(g["rate"], n)
+            self.assertAlmostEqual(g["mean"], 2 * n)
+            self.assertEqual((g["sum"], sum(s for _, s in g["came"])), (2 * n, 2 * n))
+        self.assertEqual(pilot.best(got, 2), [2, 1])
+
+    def test_forecast_pulls_luck_to_the_average(self):
+        # wild swings from year to year, and one event more in one of them: no real difference
+        years = range(2000, 2010)
+        cands = [{"km": 1.0, "events": [(y, 1.0, "") for y in years for _ in range(n(y))]}
+                 for n in (lambda y: y % 2 * 4 + (y == 2004), lambda y: (1 - y % 2) * 4, lambda y: 2)]
+        total = collections.Counter(y for c in cands for y, _, _ in c["events"])
+        got = pilot.forecast(cands, total, years, range(2010, 2011))
+        self.assertAlmostEqual(got[0]["past"], 2.1)
+        for g in got:
+            self.assertAlmostEqual(g["rate"], 61 / 30)
+        # a single stretch has nothing to be compared with
+        self.assertAlmostEqual(pilot.forecast(cands[:1], total, years, range(2010, 2011))[0]["rate"], 2.1)
+        # a longer stretch rests on more, and keeps more of its own rate
+        rng = random.Random(4)
+        mixed = [{"km": k, "events": [(y, 1.0, "") for y in range(2000, 2010) for _ in range(round(k * rng.choice(r)))]}
+                 for k, r in ((1, (5, 6, 9)), (4, (5, 6, 9)), (1, (0, 1, 2)), (4, (0, 1, 2)), (1, (1, 2, 3)), (4, (1, 2, 3)))]
+        tot = collections.Counter(y for c in mixed for y, _, _ in c["events"])
+        got = pilot.forecast(mixed, tot, range(2000, 2010), range(2010, 2011))
+        mu = sum(len(c["events"]) for c in mixed) / sum(c["km"] * 10 for c in mixed)
+        kept = [(g["rate"] - mu) / (g["past"] - mu) for g in got]
+        self.assertTrue(all(0 < k < 1 for k in kept))
+        self.assertGreater(kept[1], kept[0])
+
+    def test_forecast_knows_how_far_it_may_miss(self):
+        # a made-up city where only chance is at work: rates drawn from a gamma, counts from a
+        # Poisson, no drift. The variance has to be right for the busy stretches too.
+        rng = random.Random(11)
+
+        def poisson(m):
+            n, p, stop = 0, rng.random(), math.exp(-m)
+            while p > stop:
+                n, p = n + 1, p * rng.random()
+            return n
+        cands = []
+        for i in range(3000):
+            rate = rng.gammavariate(1.0, 2.0)
+            cands.append({"km": 1.0, "events": [(y, 1.0, "") for y in range(2000, 2010) for _ in range(poisson(rate))]})
+        total = collections.Counter({y: 1000 for y in range(2000, 2010)})
+        got = pilot.forecast(cands, total, range(2000, 2005), range(2005, 2010))
+        top = pilot.best(got, 300)
+        miss = [(got[i]["sum"] - got[i]["mean"]) ** 2 / got[i]["chance"] for i in top]
+        self.assertAlmostEqual(statistics.mean(miss), 1.0, delta=0.2)
+        self.assertAlmostEqual(sum(got[i]["sum"] for i in top) / sum(got[i]["mean"] for i in top), 1.0, delta=0.03)
+        self.assertGreater(sum(got[i]["past"] for i in top) / sum(got[i]["rate"] for i in top), 1.05)       # luck, taken off
+        # long quiet stretches and short busy ones: still a Poisson count about a rate that is nearly known
+        cands = [{"km": km, "events": [(y, 1.0, "") for y in range(2000, 2030) for _ in range(poisson(km * rate))]}
+                 for km, rate in [(0.3, 10.0), (3.0, 1.0)] * 150]
+        total = collections.Counter({y: 1000 for y in range(2000, 2030)})
+        got = pilot.forecast(cands, total, range(2000, 2025), range(2025, 2030))
+        self.assertAlmostEqual(statistics.mean(g["chance"] / g["mean"] for g in got), 1.0, delta=0.35)
+
+    def test_a_year_counts_for_what_the_city_saw(self):
+        # half the reports everywhere in 2003: a small year, not a safe one
+        cands, _ = self.city([4, 8], range(2000, 2003))
+        for c, n in zip(cands, (2, 4)):
+            c["events"] += [(2003, 1.0, "")] * n
+        total = collections.Counter(y for c in cands for y, _, _ in c["events"])
+        got = pilot.forecast(cands, total, range(2000, 2003), range(2003, 2004))
+        self.assertAlmostEqual(got[0]["mean"], 2)
+        self.assertAlmostEqual(got[1]["mean"], 4)
+        # and learning from it changes nothing: against the city, neither stretch had a swing
+        got = pilot.forecast(cands, total, range(2000, 2004), range(2004, 2005))
+        self.assertAlmostEqual(got[0]["rate"], 3.5)
+        self.assertAlmostEqual(got[1]["rate"], 7)
+        # the future counts as average years
+        self.assertAlmostEqual(pilot.forecast(cands, total, range(2000, 2003), range(2030, 2032))[1]["mean"], 16)
+
+    def test_spans_of_the_past(self):
+        self.assertEqual([(list(a), list(b)) for a, b in pilot.tests(2010, 2017, 2)],
+                         [([2010, 2011, 2012, 2013, 2014], [2015, 2016]), ([2010, 2011, 2012, 2013, 2014, 2015], [2016, 2017])])
+        self.assertEqual(pilot.tests(2010, 2015, 2), [])
+
+    def test_drift(self):
+        cands, total = self.city([1, 2, 6, 3], range(2000, 2010))
+        self.assertEqual(pilot.drift(cands, total, 2000, 2009, 2), 0.0)
+        self.assertTrue(math.isnan(pilot.drift(cands, total, 2000, 2005, 3)))
+        # two stretches trade places half way
+        for c, n in zip(cands, (6, 2, 1, 3)):
+            c["events"] = [e for e in c["events"] if e[0] < 2005] + [(y, 1.0, "") for y in range(2005, 2010) for _ in range(n)]
+        self.assertGreater(pilot.drift(cands, total, 2000, 2009, 2), 0.4)
+
+    def test_shortfall_bar_and_limit(self):
+        g = {"mean": 10.0, "chance": 9.0}
+        self.assertAlmostEqual(pilot.shortfall([g], 4, 0.0), 2.0)
+        self.assertAlmostEqual(pilot.shortfall([g], 4, 0.4), 6 / 5)       # sqrt(9 + 4 squared)
+        self.assertAlmostEqual(pilot.shortfall([g, g], 8, 0.0), 12 / math.sqrt(18))
+        self.assertEqual(pilot.shortfall([{"mean": 0.0, "chance": 0.0}], 0, 0.3), 0.0)
+        sure = {"mean": 10.0, "chance": 0.0}                            # a forecast that can't miss
+        self.assertEqual([pilot.shortfall([sure], n, 0.0) for n in (4, 10, 12)], [math.inf, 0.0, -math.inf])
+        self.assertEqual(pilot.bar([0.1] * 100), pilot.Z)               # never lower than theory asks
+        self.assertEqual(pilot.bar([0.0] * 95 + [3.0] * 5), pilot.Z)
+        self.assertEqual(pilot.bar([0.0] * 94 + [3.0] * 6), 3.0)
+        self.assertAlmostEqual(pilot.at_best(pilot.Z * 0.3, 0.3), 0.5)
+        self.assertAlmostEqual(pilot.at_best(0.3, 0.4), 0.1005, places=3)
+        self.assertEqual((pilot.at_best(0.5, 0.0), pilot.at_best(1.0, 0.3)), (1.0, 1.0))
+        self.assertEqual((pilot.at_best(1.0, 0.7), pilot.at_best(0.54, 0.7)), (0.0, 0.0))     # even no deaths would prove nothing
+        low, high = pilot.reach(g, 0.4)
+        self.assertAlmostEqual(low, 10 - pilot.Z * 5)
+        self.assertAlmostEqual(high, 10 + pilot.Z * 5)
+        self.assertEqual(pilot.reach({"mean": 1.0, "chance": 9.0}, 0.0)[0], 0.0)
+
+    def test_how_often_the_range_held(self):
+        cands, total = self.city([1, 2, 6], range(2000, 2010))
+        self.assertEqual(pilot.inside(cands, total, 2000, 2009, 2, 0.0, 3), 1.0)
+        # two of them trade places half way: the range must miss them after that
+        for c, n in zip(cands, (6, 2, 1)):
+            c["events"] = [e for e in c["events"] if e[0] < 2005] + [(y, 1.0, "") for y in range(2005, 2010) for _ in range(n)]
+        self.assertLess(pilot.inside(cands, total, 2000, 2009, 2, 0.0, 3), 0.7)
+        self.assertTrue(math.isnan(pilot.inside(cands, total, 2000, 2005, 3, 0.0, 3)))
+
+    def test_trials_take_away_what_the_fence_prevents(self):
+        got = [{"rate": 1.0, "mean": 10.0, "chance": 10.0, "came": [(f"{i} {j}", 1.0) for j in range(10)]} for i in range(5)]
+        rng = random.Random(1)
+        self.assertEqual(set(pilot.trials([got], 2, 0.0, 0.0, 100, rng)), {0.0})
+        self.assertAlmostEqual(pilot.trials([got], 2, 1.0, 0.0, 100, rng)[0], 20 / math.sqrt(20))
+        half = pilot.trials([got, got], 1, 0.5, 0.0, 4000, rng)
+        self.assertEqual(len(half), 4000)
+        self.assertAlmostEqual(sum(half) / len(half), 5 / math.sqrt(10), delta=0.05)
+        # two neighbours with half of one event each: it is prevented in both or in neither
+        both = [{"rate": 1.0, "mean": 0.5, "chance": 0.5, "came": [("one", 0.5)]} for _ in range(2)]
+        self.assertEqual({round(z, 6) for z in pilot.trials([both], 2, 0.5, 0.0, 400, rng)}, {0.0, 1.0})
+
+    def test_end_to_end(self):
+        rng = random.Random(8)
+        with tempfile.TemporaryDirectory() as d:
+            def write(name, header, rows):
+                with open(os.path.join(d, name), "w", newline="") as fh:
+                    w = csv.writer(fh)
+                    w.writerow(header)
+                    w.writerows(rows)
+            rows, each = [], []
+            for n in range(30):
+                mine = [[f"s{n:02d}", f"{y}-05-01T08:{n:02d}:{j:02d}", "0.500000"] for y in range(2010, 2022) for j in range(rng.randrange(0, 60 // (n + 3) + 2))]
+                each += mine
+                rows.append([n + 1, f"Street {n}", "A St", "B St", "500", f"{len(mine) / 2:g}", "", "", f"{len(mine) / 8:g}", "", "1.00", "0.25", "", "43.7", "-79.4", f"s{n:02d}"])
+            each += [["elsewhere", f"{y}-06-01T09:00:{j:02d}", "1.000000"] for y in range(2010, 2022) for j in range(50)]
+            rows.append(["", "Far St", "A St", "B St", "90", "600", "", "", "0", "", "", "1.00", "", "43.7", "-79.4", "elsewhere"])
+            write("stretches.csv", stretches.OUT, rows)
+            write("stretch_events.csv", stretches.OUT_EVENTS, each)
+            code, out, err = run(pilot, "--sims", "200", "--top", "3", d)
+            self.assertEqual((code, err), (0, ""))
+            self.assertIn("30 ranked stretches, 15 km, 2010-2021", out)
+            self.assertRegex(out, r"\n +2010-2015 +2016-2021 +25 +\d+\.\d\d +\d+\.\d\d +\d+\.\d\d\n")
+            self.assertIn("all of the first 10: 5.0 km of road", out)
+            self.assertIn("preventing 27% of them", out)
+            self.assertRegex(out, r"in the past it held \d+% of the time on the first 25, \d+% on all\n")
+            self.assertRegex(out, r"\n +10( +\d+%){6}\n")
+            self.assertEqual(run(pilot, "--sims", "200", "--top", "3", d)[1], out)        # the same trials every time
+            with open(os.path.join(d, "pilot.csv"), newline="") as fh:
+                got = list(csv.DictReader(fh))
+            self.assertEqual(list(got[0]), pilot.OUT)
+            self.assertEqual(len(got), 30)                                                # only the ranked ones
+            self.assertEqual([r["forecast_rank"] for r in got], [str(i) for i in range(1, 31)])
+            for r in got:
+                low, mid, high = float(r["low"]), float(r["forecast_per_year"]), float(r["high"])
+                self.assertTrue(0 <= low <= mid <= high)
+                self.assertAlmostEqual(float(r["saved_high"]), 0.54 * mid, delta=0.011)
+                self.assertAlmostEqual(float(r["saved_low"]), 0.54 * mid / 4, delta=0.011)     # a quarter named inside
+            mine = [s for i, e, s in each if i == got[0]["ids"] and e >= "2019"]
+            self.assertAlmostEqual(float(got[0]["last3_per_year"]), len(mine) / 6, places=2)
+            for bad in (["--effect", "0"], ["--effect", "nan"], ["--sims", "5"], ["--top", "0"], ["--top"], ["--what"], [d, d]):
+                self.assertEqual(run(pilot, *bad, *([] if d in bad else [d]))[0], 1, bad)
+            self.assertEqual(run(pilot, os.path.join(d, "missing"))[0], 1)
+            write("stretch_events.csv", stretches.OUT_EVENTS, each[1:])
+            code, _, err = run(pilot, d)
+            self.assertEqual(code, 1)
+            self.assertIn("disagree on stretch s00", err)
+            write("stretch_events.csv", stretches.OUT_EVENTS, each + [["s00", "2012-05-01T08:00:00"]])     # a row cut short
+            self.assertEqual(run(pilot, d)[0], 1)
+            write("stretch_events.csv", stretches.OUT_EVENTS, each[:-1])                  # one that isn't ranked counts too
+            code, _, err = run(pilot, d)
+            self.assertEqual(code, 1)
+            self.assertIn("disagree on stretch elsewhere", err)
+            write("stretch_events.csv", stretches.OUT_EVENTS, [e for e in each if e[1][:4] != "2014"])
+            code, _, err = run(pilot, d)
+            self.assertEqual(code, 1)
+            self.assertIn("no events at all in 2014", err)
+            for cut in ("2013", "2016"):
+                write("stretches.csv", stretches.OUT, [r[:5] + [sum(float(s) for i, e, s in each if i == r[15] and e < cut)] + r[6:] for r in rows])
+                write("stretch_events.csv", stretches.OUT_EVENTS, [e for e in each if e[1] < cut])
+                code, out, err = run(pilot, d)
+                if cut == "2013":
+                    self.assertEqual(code, 1)
+                    self.assertIn("too little to go on", err)
+                else:                                           # enough to forecast, too little to say how far it may miss
+                    self.assertEqual((code, err), (0, ""))
+                    self.assertIn("unknown", out)
+                    with open(os.path.join(d, "pilot.csv"), newline="") as fh:
+                        self.assertEqual({(r["low"], r["high"]) for r in csv.DictReader(fh)}, {("", "")})
 
 
 class Fetch(unittest.TestCase):

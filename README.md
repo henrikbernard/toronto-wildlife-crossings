@@ -48,7 +48,16 @@ choosing places, is in [RESEARCH.md](RESEARCH.md).
   of arterial road between gaps (side streets, lanes, trails) that run along a ravine.
   The ranking holds from one half of the years to the other. Several of the busiest have
   no addresses along them and a bridge or culvert underneath, such as Martin Grove Rd
-  over the Humber and Bathurst St over the Don. FINDINGS.md has the list and its limits.
+  over the Humber. FINDINGS.md has the list and its limits.
+- **What a fence would save, honestly.** If fences worked for these animals as they do on
+  average elsewhere, one fence would save at best one or two *reported* animals a year,
+  and the best 25 stretches together about 1% of what is reported on big roads. The
+  deaths are spread out.
+- **One fence can't prove itself.** The worst places get somewhat better on their own, so
+  a before-and-after comparison flatters any fence. Judged by 311 reports, five fences at
+  once would probably show their effect in about three years; one fence usually wouldn't,
+  even after six. The first thing to find out, before any fence, is where exactly along
+  these stretches the animals lie.
 
 ## About this project
 
@@ -110,6 +119,12 @@ Run them in this order:
 - `python3 -I tools/passages` finds the nearest bridge or large culvert over a
   watercourse for each place on the shortlist (the city's Bridge Structures), and
   compares events with and without one nearby.
+- `python3 -I tools/seasons` compares the calendar of big roads with that of addresses,
+  month by month.
+- `python3 -I tools/stretches` ranks the stretches of arterial road along ravines where a
+  fence could run without a gap.
+- `python3 -I tools/pilot` forecasts each of those stretches, says what a fence could save
+  there, and how likely it is that anyone could show that it worked.
 - `python3 -I tools/map` builds the data files for the map page in `map/`.
 - `python3 -I test/test_tools.py` runs the tests.
 

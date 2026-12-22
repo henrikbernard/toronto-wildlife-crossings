@@ -474,3 +474,126 @@ Open questions, updated:
   where: address reports by postal area against the length of arterial road in it.
 - Smaller culverts: does anyone publish them?
 - The same records for other cities: ask them.
+
+## 2026-12-22: what a fence would save, and whether anyone could tell
+
+The ranking of stretches says where a fence could go. Before anyone pays for one, two more
+questions need an answer: how many animals would it save there, and could we show that it
+worked? `tools/pilot` answers both as far as the reports allow.
+
+**What to expect if nothing is built.** The top of any ranking is part bad luck, and luck
+doesn't last: a stretch with a run of bad years will usually look better afterwards, fence
+or no fence. So each stretch's rate is pulled towards the average of all 283, the more so
+the less road and time it rests on (empirical Bayes, the usual method in road safety).
+Made from the early years only and held against the later ones, in events a year per km
+of road, on the stretches with the highest rate in the early years:
+
+| Learnt from | Held against | Stretches | Past rate | Forecast | Came |
+|---|---|---|---|---|---|
+| 2013-2019 | 2020-2025 | top 10 | 6.41 | 5.67 | 5.08 |
+| 2013-2019 | 2020-2025 | top 25 | 5.25 | 4.68 | 4.48 |
+| 2013-2022 | 2023-2025 | top 10 | 6.39 | 5.84 | 4.24 |
+| 2013-2022 | 2023-2025 | top 25 | 5.08 | 4.68 | 4.19 |
+
+- **The places stay bad, a little less so.** The top 25 of the early years kept 82 to 85%
+  of their rate. The forecast sees much of that coming, but not all: it was a little too high
+  each time, and for the top 10 of 2013-2022 by a lot.
+- **Anyone who fences the worst places and compares before with after will see an
+  improvement that isn't the fence's.** For the top 10 that was a fall of a fifth to a
+  third, with nothing built.
+- The forecast's range for five years ahead (9 in 10) held 91% of the time in the past for
+  the 25 highest forecasts (a mild check: part of its width was measured on the same years).
+
+**What a fence would save.** Fences cut deaths by 54% on average in the studies there are
+(RESEARCH.md), none of which tested a roadside fence for raccoons, skunks or squirrels. If
+one did as well here:
+
+| | Stretch | Events a year, forecast | Saved a year, reported animals | Last 3 years, a year |
+|---|---|---|---|---|
+| 1 | Sheppard Ave E: Meadowvale Rd to Twyn Rivers Dr | 2.8 | up to 1.5 | 2.6 |
+| 2 | The Queensway: Colborne Lodge Dr to Ellis Ave | 3.4 | up to 1.8 | 2.3 |
+| 3 | Yonge St: York Mills Rd to William Carson Cres | 2.0 | up to 1.1 | 1.3 |
+| 4 | Martin Grove Rd: Westhumber Blvd to Milkwood Ave | 2.7 | 0.3 to 1.4 | 2.5 |
+| 7 | Bathurst St: Codsell Ave to Hinder Area Trl | 1.8 | 0.2 to 1.0 | 0.3 |
+| 11 | Bayview Ave at the Lawrence Ave E ramps | 2.4 | 1.1 to 1.3 | 2.2 |
+
+(Numbered by forecast; the full list is in `data/pilot.csv`.)
+
+- **One or two reported animals a year, at best, for each fence.** The upper number counts every
+  event of the stretch, the lower one only those named at a place inside it. Most
+  reports name a corner, and a fence has to leave the corner open. For the best 25
+  stretches together, only 14% of the events are known to have lain along the road; for
+  the rest nobody can say from this data.
+- **All 25 together: 9.7 km of road and 3 to 23 reported animals a year**, at most 1.1% of the
+  2,186 events a year on arterial roads. The deaths are spread out. The 283
+  ranked stretches have 8% of them, and all stretches of 250 m or more, near a ravine or
+  not, about a quarter. The other three quarters are on shorter pieces
+  between side streets, lanes and paths, too short for a fence.
+- Reports are not deaths. Many animals surely die unreported, and some that are reported
+  didn't die on the road. The data can't say how many of either, here or anywhere else.
+- For the cost, RESEARCH.md has US$40 to over $100 per metre of fence. A stretch of 380 m
+  fenced on both sides would be about US$30,000 to 76,000, before the costs of working
+  on a city road, and then its upkeep.
+
+**Could one tell that it worked?** We put imaginary fences on the past: on stretches
+picked from the 25 highest forecasts of that time, taking away 54% of what came
+afterwards, and asked whether the drop stood out from what stretches do by themselves
+(more than in 95 of 100 trials with no fence). How often it did:
+
+| Fences | After 1 year | 2 | 3 | 4 | 5 | 6 |
+|---|---|---|---|---|---|---|
+| 1 | 2% | 12% | 19% | 22% | 25% | 28% |
+| 3 | 39% | 59% | 66% | 62% | 68% | 79% |
+| 5 | 62% | 74% | 84% | 90% | 92% | 97% |
+| 10 | 80% | 95% | 99% | 100% | 100% | 100% |
+
+- **One fence can't be judged by 311 reports.** Even one that prevents 54% would show only
+  a bit more than one time in four after six years.
+- **Five at once could**, in about three years, if a fence prevents half of all the events of its
+  stretch. If it prevents only a quarter, because half of them lie at the corners, even
+  five fences would show about one time in three after six years, and ten fences 67% of the time.
+- The reason is that places change by themselves, typically by about 30% over a few
+  years, on top of chance. More years don't remove that; more places do.
+- These are rough numbers. The trials overlap, and there are only three to eight starting
+  years for each column.
+
+**What follows, as we read it:**
+1. **First find out where along these stretches the animals lie.** It's the largest
+   unknown in all of this (0.3 or 1.4 a year on Martin Grove Rd), it costs next to
+   nothing, and it decides whether a fence makes sense at all. A regular walk along a
+   handful of stretches, noting the exact spot, would begin to answer it within a year.
+   The city's crews have to find each animal to pick it up; whether the City keeps a more
+   exact place than it publishes is worth asking.
+2. **A single fence may well help the animals there, but it won't prove anything.** To
+   convince a city, plan several at once, with similar stretches left alone for comparison and
+   somebody counting along the road, not only 311 reports.
+3. **Fences alone won't change the total much.** They suit a few long, open stretches.
+   What would help on the other 98% is a question we haven't touched yet.
+
+**A place that went quiet, and one that only seems to have.** Bathurst St between Codsell
+Ave and the Hinder trail was among our most fenceable places on 2026-12-20. It had about 2.5
+events a year up to 2022, then 1, 0 and 0. Whatever changed there, somebody should look
+before anything is planned. Steeles Ave E at Leslie St has 43 reports from 2014 to 2019
+and none since, which no animal explains: names change in the city's records. On the same street,
+"East Don River Trl / Leslie St" goes from 48 reports to 0 while "Don River E Branch /
+Leslie St" goes from 1 to 39. It is rare. Of the 133 pairs of streets with 20 or more reports
+before 2020, these are the only two with none since. But it does mean that a stretch
+that goes silent should be checked before it is believed.
+
+What this can't say, beyond the above:
+- The later years' city-wide number of reports is taken as known when the forecast is
+  tested, so this is about how stretches compare, not how many reports the city gets.
+- The six in the table are single stretches. Neighbours (Sheppard Ave E either side of Twyn
+  Rivers Dr, The Queensway either side of Colborne Lodge Dr) may work better as one long fence.
+
+Open questions, updated:
+- Where along the stretch do the animals lie? (See above; the City may know.)
+- What reduces deaths on the roads that can't be fenced? The research on speed, signs in
+  season, lighting and verges, read as carefully as the research on fences.
+- Look at the top stretches on the ground or on street-level imagery: fences, walls,
+  guardrails already there, the bridge or culvert underneath, paths worn by animals.
+- Names that changed in the city's records: find the pairs that took over from each other.
+- Put the stretches on the map, so they can be seen against the ravines.
+- Tell road deaths from other deaths. The calendar is one handle; a second could be
+  where: address reports by postal area against the length of arterial road in it.
+- The same records for other cities: ask them.

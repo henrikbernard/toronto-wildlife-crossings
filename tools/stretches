@@ -8,6 +8,8 @@ Reads  data/raw/centreline.csv and data/raw/intersections.csv (the city's street
        data/raw/ravine.zip (ravine areas), data/raw/structures.csv (bridges and culverts)
 Writes data/stretches.csv: rank, street, from, to, length_m, events, per_year, per_km_year,
        mid_events, years, ravine_share, address_share, passage, lat, lon, ids
+       data/stretch_events.csv: ids, event, share: every event of every stretch, named by the
+       time of its first report, so the parts of one event can be told (for tools/pilot)
 
 Why stretches. The research (RESEARCH.md) says fences are what reduces road deaths,
 that deaths move to where a fence stops, and that short fences do poorly. An
@@ -74,6 +76,7 @@ ON_M = 15.0              # one this close is on it whatever its description says
 MIN_YEAR, MAX_YEAR = 2010, 2100
 OUT = ["rank", "street", "from", "to", "length_m", "events", "per_year", "per_km_year", "mid_events", "years",
        "ravine_share", "address_share", "passage", "lat", "lon", "ids"]
+OUT_EVENTS = ["ids", "event", "share"]
 
 
 def read_network(path):
@@ -446,7 +449,7 @@ def main(argv):
         row = {"key": ids[0], "ids": ids, "start": a, "street": nice(name),
                "from": "(a ring with no gap)" if closed else joining(a, name, segs, ends),
                "to": "(a ring with no gap)" if closed else joining(b, name, segs, ends),
-               "length": length, "events": events, "inside": inside,
+               "length": length, "events": events, "inside": inside, "got": got,
                "per_km_year": events / years / (length / 1000) if length else 0.0,
                "odd": sum(s for t, s in got if t.year % 2) / (length / 1000) if length else 0.0,
                "even": sum(s for t, s in got if not t.year % 2) / (length / 1000) if length else 0.0,
@@ -475,6 +478,15 @@ def main(argv):
                         amount(r["events"] / years, 2), amount(r["per_km_year"], 2), amount(r["inside"], 2), r["years"],
                         f"{r['ravine']:.2f}" if "ravine" in r else "", f"{r['addr']:.2f}", r.get("passage", ""),
                         f"{lat:.6f}", f"{lon:.6f}", " ".join(r["ids"])])
+    out_events = os.path.join(data, "stretch_events.csv")
+    with open(out_events + ".part", "w", newline="", encoding="utf-8") as fh:
+        w = csv.writer(fh)
+        w.writerow(OUT_EVENTS)
+        for r in sorted(rows, key=lambda r: r["key"]):
+            ids = " ".join(r["ids"])
+            for t, s in sorted(r["got"]):
+                w.writerow([ids, t.isoformat(), f"{s:.6f}"])
+    os.replace(out_events + ".part", out_events)   # first, so a new stretches.csv never sits beside old events
     os.replace(out + ".part", out)
 
     print(f"{len(segs)} arterial segments in the city's file" + (f" ({lost} more left out: no ends or no usable shape)" if lost else "")
@@ -492,7 +504,7 @@ def main(argv):
                   + (f"   [{r['passage']}]" if r["passage"] else ""))
         print("\nper km: events a year per km; a year: events a year; inside: events named at places inside the stretch, "
               f"{first}-{last}")
-    print("\nwrote", out)
+    print("\nwrote", out, "and", out_events)
     return 0
 
 
