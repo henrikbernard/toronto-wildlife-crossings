@@ -851,3 +851,33 @@ other direction, more raccoons mean more sick ones and more on the road, which m
 high. And a sick raccoon wanders into traffic: it counts as part of the wave here,
 although a car killed it. Deaths that have nothing to do with the waves *or* with cars,
 such as old age, can't be seen this way at all.
+
+### What the checks said, and one change to the plan (same day, still before the answer)
+
+The tool is `tools/sickness`. Steps 1 to 3 were run with the answer hidden, 2013 to 2025:
+
+- **The thermometer works.** Deaths at addresses follow sickness clearly (b = 0.28, 95%
+  interval 0.24 to 0.33), dead pets don't (0.03; -0.11 to 0.15). The waves can be seen
+  moving through the city: Etobicoke York had its highest year in 2023, North York and
+  Toronto and East York in 2024.
+- **False alarms are as they should be**, 5% by area and 6% by ward. At first they were
+  9%: thirteen years are few to draw from, so the interval is now widened by the usual
+  correction.
+- **It couldn't quite see enough.** A true r of 0 was put below 0.5 in 61% of the made-up
+  data sets by area and in 78% by ward. The plan asked for 80%. **So by the plan the
+  answer is: these data can't tell.** 78 is close to 80, but a rule that bends when it is
+  nearly met isn't one.
+
+**The change.** More data is a better way to see more than a softer rule, and there is
+some: 2026, left out above because the year isn't complete, has January to November, and a
+large wave in the autumn. So the test is run once more, by ward, with 2013 to 2026. The
+rule stays at 80%, and is now judged by 1,000 made-up data sets instead of 200, so that
+luck plays a smaller part. The verdict stays as fixed above. If it still falls short, that
+is the end of it until there are more years: no third version. The price is that 2026 can
+no longer serve as a fresh check.
+
+**A leak, to be open about.** An earlier version of step 3 gave every year the sickness of
+a *different* year. One of the reviewers (Gemini) noticed that this lets the real answer
+shine through a little, upside down: the table showed -0.03 where it should have shown 0,
+which hints at an r of very roughly 0.4, give or take 0.3. That is fixed, and none of the
+rules was changed because of it. But we did see that hint before writing this change.
