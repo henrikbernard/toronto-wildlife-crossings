@@ -1,0 +1,396 @@
+#!/usr/bin/env python3
+"""Did fewer dead animals get reported on the big roads whose speed limit went from 60 to 50 km/h?
+
+Usage: python3 -I tools/slower [--reveal] [--boot N] [--days N] [data_dir]
+       (defaults: 2000 resamples, 3 days, data)
+Reads  data/limits.csv (tools/limits), data/crossings.csv and data/places.csv (tools/places),
+       data/dead_animals.csv (tools/extract), and from data/raw: centreline.csv,
+       counts_midblock_all.csv (speeds and volumes), districts.zip (community council districts)
+
+The plan was fixed before any result was seen (FINDINGS.md, 2026-12-22). To keep it that way,
+the tool prints everything that comes before the answer, and the answer itself only with
+--reveal. Of the events after the change it shows nothing else but how wide the answer's
+interval is, not where it lies.
+
+What is compared. An event (reports of dead wildlife naming one corner, less than N days
+apart, count once: lib.crossing_events) belongs to the corner. A corner is
+  changed      every arterial segment that meets there went from 60 to 50 km/h, 2019 to 2021
+  first        every one went from 60 to 50 in July 2016
+  unchanged    every one kept its limit from 2013 to 2025
+  mixed        anything else: left out (one version shares its events out among the segments)
+  small        no arterial there: goes with the nearest arterial segment within 500 m
+Every corner in the city's file counts, also one nobody ever reported anything at.
+
+The number. Events after the change over events before it, on changed roads, divided by the
+same on unchanged roads: 1 means they moved alike, 0.8 a fifth fewer than expected. It is worked
+out inside each of the city's four community council districts and added up: the changed
+corners' events after the change, over those expected if each district's changed corners had
+moved like its unchanged ones.
+
+The interval. Streets, not events, are drawn again with replacement, each with all its
+corners, since one street's corners share their traffic and their raccoons. A corner of two
+arterials goes with the street that has more corners in the comparison.
+"""
+import collections, csv, datetime, importlib.machinery, importlib.util, math, os, random, statistics, sys, zipfile
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)  # -I leaves the script's folder off the path
+sys.dont_write_bytecode = True
+from lib import STREETS, crossing_events, read_shp, wildlife_at_intersections  # noqa: E402
+
+
+def load(name):
+    loader = importlib.machinery.SourceFileLoader(name, os.path.join(HERE, name))
+    module = importlib.util.module_from_spec(importlib.util.spec_from_loader(name, loader))
+    loader.exec_module(module)
+    return module
+
+
+ravines, limits = load("ravines"), load("limits")
+DAY = datetime.datetime
+# (before, after), each from its first day up to but not including the last
+MAIN = ((DAY(2013, 1, 1), DAY(2019, 11, 1)), (DAY(2022, 1, 1), DAY(2026, 1, 1)))
+WITH_PANDEMIC = (MAIN[0], (DAY(2020, 1, 1), DAY(2026, 1, 1)))
+PRETENDED = ((DAY(2013, 1, 1), DAY(2017, 1, 1)), (DAY(2017, 1, 1), DAY(2019, 11, 1)))
+FIRST = ((DAY(2013, 1, 1), DAY(2016, 7, 1)), (DAY(2017, 1, 1), DAY(2019, 11, 1)))
+NEAR_M = 500.0
+SMALL = ("collector", "local")
+FOUR_OF_FIVE = 1.96 + 0.84      # standard errors away from 1 that a 95% interval shows four times out of five
+FIRST_PHASE = "2019-12-31"         # limits changed by this day are the first phase (for the version with the pandemic)
+Unit = collections.namedtuple("Unit", "place group district street road_class before_limit early times")
+
+
+class Districts:
+    """Which community council district a point is in (the nearest one, for a road along the city's edge)."""
+
+    def __init__(self, polygons):
+        if not polygons or not all(ravines.in_city(*p) for rings in polygons for ring in rings for p in ring):
+            raise ValueError("the districts aren't in Toronto")
+        self.polygons = [[[ravines.xy(lat, lon) for lon, lat in ring] for ring in rings] for rings in polygons]
+        self.areas = [ravines.Areas([rings]) for rings in self.polygons]
+
+    def at(self, x, y):
+        for n, area in enumerate(self.areas):
+            if area.inside(x, y):
+                return n
+        return min(range(len(self.polygons)), key=lambda n: min(
+            limits.nearest((x, y), ring + ring[:1])[0] for ring in self.polygons[n]))
+
+
+class Nearest:
+    """The nearest of some lines, up to NEAR_M away."""
+
+    def __init__(self, lines):
+        self.lines = lines                               # {id: [[(x, y), ...], ...]}
+        self.cells = collections.defaultdict(set)
+        for i, parts in lines.items():
+            for part in parts:
+                for a, b in zip(part, part[1:]):
+                    for cx in range(int(min(a[0], b[0]) // NEAR_M), int(max(a[0], b[0]) // NEAR_M) + 1):
+                        for cy in range(int(min(a[1], b[1]) // NEAR_M), int(max(a[1], b[1]) // NEAR_M) + 1):
+                            self.cells[(cx, cy)].add(i)
+
+    def to(self, x, y):
+        cx, cy = int(x // NEAR_M), int(y // NEAR_M)
+        close = set().union(*(self.cells.get((a, b), ()) for a in range(cx - 1, cx + 2) for b in range(cy - 1, cy + 2)))
+        best = min(((limits.nearest((x, y), part)[0], i) for i in close for part in self.lines[i]), default=(math.inf, None))
+        return best[1] if best[0] <= NEAR_M else None
+
+
+def group_of(statuses):
+    """The group of a corner from what became of the arterial segments that meet there."""
+    kinds = set(statuses)
+    return kinds.pop() if len(kinds) == 1 and kinds <= {"changed", "first", "unchanged"} else "mixed"
+
+
+def only(values):
+    """The one value they all share, or ""."""
+    values = set(values)
+    return values.pop() if len(values) == 1 else ""
+
+
+def corners(crossings, segs, arms, at, districts):
+    """(units for corners on arterials, units for the same with mixed ones shared out, units for small corners).
+    Every corner in the city's file counts, with or without reports, so that nothing about the
+    comparison before the change depends on what was reported after it."""
+    whole, shared, small = [], [], []
+    near = Nearest({i: s["xys"] for i, s in segs.items()})
+    for c in crossings:
+        times = at.get(c["id"], [])
+        x, y = ravines.xy(float(c["lat"]), float(c["lon"]))
+        here = arms.get(c["id"], [])
+        if here:
+            mine = [segs[i] for i in here]
+            unit = Unit(c["id"], group_of(s["status"] for s in mine), districts.at(x, y), tuple(sorted({s["key"] for s in mine})),
+                        only(s["class"] for s in mine), only(s["before"] for s in mine), all(s["early"] for s in mine), times)
+            whole.append(unit)
+            for s in mine:
+                shared.append(unit._replace(group=s["status"], times=[(t, part / len(mine)) for t, part in times]))
+        elif c["road_class"] in SMALL and c["city_class"] in STREETS:
+            i = near.to(x, y)
+            if i is not None:
+                small.append(Unit(c["id"], segs[i]["status"], districts.at(x, y), (segs[i]["key"],), c["road_class"], "", False, times))
+    return whole, shared, small
+
+
+def one_street(units):
+    """Give each unit one street: of its own, the one with more corners here (then by name)."""
+    size = collections.Counter(k for _, streets in {(u.place, u.street) for u in units} for k in streets)
+    return [u._replace(street=max(u.street, key=lambda k: (size[k], k))) for u in units]
+
+
+def tally(units, treated, spans):
+    """{street: {(district, is it changed): [events before, events after]}}."""
+    (a0, a1), (b0, b1) = spans
+    out = {}
+    for u in one_street([u for u in units if u.group in (treated, "unchanged")]):
+        cell = out.setdefault(u.street, {}).setdefault((u.district, u.group == treated), [0.0, 0.0])
+        for t, share in u.times:
+            if a0 <= t < a1:
+                cell[0] += share
+            elif b0 <= t < b1:
+                cell[1] += share
+    return out
+
+
+def ratio(tallies, by_district=True):
+    """Events after the change on changed roads over those expected had they moved like the
+    unchanged ones (of their own district). Not a number if there is nothing to expect from."""
+    sums = {}
+    for cells in tallies:
+        for (district, treated), (b, a) in cells.items():
+            s = sums.setdefault((district if by_district else 0, treated), [0.0, 0.0])
+            s[0] += b
+            s[1] += a
+    seen = expected = 0.0
+    for (district, treated), (b, a) in sums.items():
+        base = sums.get((district, False), (0.0, 0.0))
+        if treated and base[0] > 0:            # a district with no unchanged roads to go by can't say anything
+            expected += b * base[1] / base[0]
+            seen += a
+    return seen / expected if expected > 0 else math.nan
+
+
+def compare(units, treated, spans, boot, rng, by_district=True):
+    """(ratio, low, high, standard error of its logarithm) with streets drawn again."""
+    tallies = tally(units, treated, spans)
+    names = sorted(tallies)
+    value = ratio(tallies.values(), by_district)
+    got = [ratio([tallies[k] for k in rng.choices(names, k=len(names))], by_district) for _ in range(boot)] if names else []
+    good = sorted(v for v in got if not math.isnan(v))
+    if len(good) < 0.95 * boot or not good:
+        return value, math.nan, math.nan, math.nan
+    logs = [math.log(v) for v in good if 0 < v < math.inf]
+    return (value, good[int(0.025 * (len(good) - 1))], good[math.ceil(0.975 * (len(good) - 1))],
+            statistics.stdev(logs) if len(logs) >= 0.95 * boot else math.nan)
+
+
+def read_counts(path):
+    """{segment id: [(day, average speed or None, vehicles a day or None)]}."""
+    out = collections.defaultdict(list)
+    with open(path, newline="", encoding="utf-8-sig") as fh:
+        rows = csv.DictReader(fh)
+        need = {"centreline_id", "count_date_start", "avg_speed", "avg_daily_vol"}
+        if not need <= set(rows.fieldnames or []):
+            raise ValueError(f"{os.path.basename(path)} lacks one of the columns {', '.join(sorted(need))}")
+        for r in rows:
+            values = []
+            for name, low, high in (("avg_speed", 5, 150), ("avg_daily_vol", 1, 500_000)):
+                try:
+                    v = float(r[name])
+                except (TypeError, ValueError):
+                    v = math.nan
+                values.append(v if low <= v <= high else None)      # blanks and junk
+            try:
+                day = DAY.fromisoformat(r["count_date_start"][:10])
+            except (TypeError, ValueError):
+                continue
+            if r["centreline_id"] and any(v is not None for v in values):
+                out[r["centreline_id"]].append((day, *values))
+    return out
+
+
+def paired(segs, counts, which, treated):
+    """{(street, is it changed): [(before, after)]}, one pair for each segment counted both before and
+    after the change; which: 0 for speed, 1 for the logarithm of the number of cars. After runs to today."""
+    out = collections.defaultdict(list)
+    for i, s in segs.items():
+        if s["status"] not in (treated, "unchanged"):
+            continue
+        sides = ([], [])
+        for day, *values in counts.get(i, ()):
+            v = values[which]
+            side = 0 if MAIN[0][0] <= day < MAIN[0][1] else 1 if day >= MAIN[1][0] else None
+            if v is not None and side is not None:
+                sides[side].append(math.log(v) if which else v)
+        if sides[0] and sides[1]:
+            out[(s["key"], s["status"] == treated)].append((statistics.fmean(sides[0]), statistics.fmean(sides[1])))
+    return out
+
+
+def gap(pairs):
+    """(mean change on changed roads, on unchanged ones, the difference)."""
+    change = [[a - b for (_, t), got in pairs if t == want for b, a in got] for want in (True, False)]
+    if not change[0] or not change[1]:
+        return math.nan, math.nan, math.nan
+    means = [statistics.fmean(c) for c in change]
+    return means[0], means[1], means[0] - means[1]
+
+
+def gap_interval(pairs, boot, rng):
+    """95% interval of the difference, with streets drawn again."""
+    by = collections.defaultdict(list)
+    for (street, t), got in pairs.items():
+        by[street].append(((street, t), got))
+    names, out = sorted(by), []
+    for _ in range(boot):
+        out.append(gap([x for k in rng.choices(names, k=len(names)) for x in by[k]])[2] if names else math.nan)
+    good = sorted(v for v in out if not math.isnan(v))
+    if len(good) < 0.95 * boot or not good:
+        return math.nan, math.nan
+    return good[int(0.025 * (len(good) - 1))], good[math.ceil(0.975 * (len(good) - 1))]
+
+
+def read_segments(data):
+    """({segment id: {key, status, before, class, early, xys}}, {corner id: [segment ids]}) for the arterials."""
+    network, _, _ = limits.read_network(os.path.join(data, "raw", "centreline.csv"))
+    segs, arms = {}, collections.defaultdict(list)
+    with open(os.path.join(data, "limits.csv"), newline="", encoding="utf-8") as fh:
+        for r in csv.DictReader(fh):
+            s = network.get(r["id"])
+            if s is None or s["kind"].lower() != r["road_class"]:
+                raise ValueError("limits.csv doesn't fit centreline.csv: run tools/limits again")
+            early = r["status"] == "changed" and r["history"].split()[-1][:10] <= FIRST_PHASE
+            segs[r["id"]] = {"key": s["key"], "status": r["status"], "before": r["before"], "class": r["road_class"], "early": early, "xys": s["xys"]}
+            for node in {s["a"], s["b"]}:
+                arms[node].append(r["id"])
+    if any(s["kind"] in limits.ARTERIAL and i not in segs for i, s in network.items()):
+        raise ValueError("limits.csv doesn't fit centreline.csv: run tools/limits again")
+    return segs, arms
+
+
+def line(label, result, note=""):
+    value, low, high, _ = result
+    print(f"  {label:58s} {value:5.2f}   {low:.2f} to {high:.2f}{note}")
+
+
+def main(argv):
+    opts, args, data, reveal = {"--boot": 2000, "--days": 3.0}, argv[1:], None, False
+    while args:
+        a = args.pop(0)
+        if a == "--reveal":
+            reveal = True
+        elif a in opts:
+            try:
+                opts[a] = type(opts[a])(args.pop(0))
+            except (IndexError, ValueError):
+                print(f"{a} needs a number", file=sys.stderr)
+                return 1
+        elif data is None and not a.startswith("-"):
+            data = a
+        else:
+            print(__doc__, file=sys.stderr)
+            return 1
+    boot, days = opts["--boot"], opts["--days"]
+    if not (100 <= boot <= 100_000 and math.isfinite(days) and 0 <= days <= 365):
+        print("--boot between 100 and 100000, --days between 0 and 365", file=sys.stderr)
+        return 1
+    if data is None:
+        data = os.path.join(HERE, "..", "data")
+    try:
+        segs, arms = read_segments(data)
+        with open(os.path.join(data, "crossings.csv"), newline="", encoding="utf-8") as fh:
+            crossings = list(csv.DictReader(fh))
+        with open(os.path.join(data, "places.csv"), newline="", encoding="utf-8") as fh:
+            places = {(r["street_a"], r["street_b"]): r for r in csv.DictReader(fh)}
+        reports = wildlife_at_intersections(os.path.join(data, "dead_animals.csv"), MAIN[0][0].year, MAIN[1][1].year - 1)
+        at, _ = crossing_events(reports, places, days, {c["id"] for c in crossings})
+        counts = read_counts(os.path.join(data, "raw", "counts_midblock_all.csv"))
+        districts = Districts(read_shp(os.path.join(data, "raw", "districts.zip")))
+        whole, shared, small = corners(crossings, segs, arms, at, districts)
+    except (OSError, ValueError, KeyError, csv.Error, zipfile.BadZipFile) as e:
+        print(f"could not read the inputs: {e} (run tools/fetch, tools/extract, tools/places and tools/limits first)", file=sys.stderr)
+        return 1
+    if not {"changed", "unchanged"} <= {u.group for u in whole}:
+        print("nothing to compare: no reports on changed or on unchanged roads", file=sys.stderr)
+        return 1
+    rng = random.Random(20261222)   # fixed, so the intervals come out the same every run
+
+    def before(units, spans=MAIN):
+        return sum(s for u in units for t, s in u.times if spans[0][0] <= t < spans[0][1])
+
+    print("1. The corners, and their events before the change (January 2013 to October 2019)")
+    for group in ("changed", "unchanged", "first", "mixed"):
+        got = [u for u in whole if u.group == group]
+        print(f"  {group:12s} {len(got):5d} corners {before(got):7.0f} events   by district: "
+              + ", ".join(f"{before([u for u in got if u.district == d]):.0f}" for d in range(len(districts.areas))))
+    print(f"  {'small':12s} {len(small):5d} corners {before(small):7.0f} events")
+
+    print("\n2. Did the cars slow down? Stretches counted both before (2013 to October 2019) and after (since 2022)")
+    for which, name in ((0, "speed"), (1, "cars")):
+        pairs = paired(segs, counts, which, "changed")
+        n = [sum(len(got) for (_, t), got in pairs.items() if t == want) for want in (True, False)]
+        print(f"  {name}: {n[0]} changed stretches on {sum(t for _, t in pairs)} streets, {n[1]} unchanged on {sum(not t for _, t in pairs)}")
+        a, b, d = gap(pairs.items())
+        low, high = gap_interval(pairs, boot, rng)
+        if which == 0:
+            for want, label in ((True, "changed"), (False, "unchanged")):
+                got = [p for (_, t), g in pairs.items() if t == want for p in g]
+                if got:
+                    print(f"    {label:10s} {statistics.fmean(p[0] for p in got):5.1f} km/h before, {statistics.fmean(p[1] for p in got):5.1f} after "
+                          f"({statistics.fmean(p[1] - p[0] for p in got):+.1f})")
+            print(f"    difference {d:+.1f} km/h, 95% interval {low:+.1f} to {high:+.1f}")
+        else:
+            print(f"    changed {math.exp(a) - 1:+.0%}, unchanged {math.exp(b) - 1:+.0%}; changed over unchanged {math.exp(d):.2f}, "
+                  f"95% interval {math.exp(low):.2f} to {math.exp(high):.2f}")
+
+    print("\n3. A pretended change in January 2017, before the real one (should be 1)")
+    print(f"  {'':58s} ratio   95% interval")
+    pretended = compare(whole, "changed", PRETENDED, boot, rng)
+    line("changed over unchanged, district by district", pretended)
+    line("the same without districts", compare(whole, "changed", PRETENDED, boot, rng, by_district=False))
+    kept60 = [u for u in whole if u.group == "changed" or u.before_limit == "60"]
+    line("against the roads that stayed at 60 only", compare(kept60, "changed", PRETENDED, boot, rng))
+    line("small corners nearby", compare(small, "changed", PRETENDED, boot, rng))
+    if math.isnan(pretended[1]):
+        print("  too few reports to tell")
+    else:
+        print(f"  the pretended change {'shows nothing, as it should' if pretended[1] <= 1 <= pretended[2] else 'SHOWS SOMETHING: the main result is not to be believed'}")
+
+    print("\n4. What could be seen")
+    real = compare(whole, "changed", MAIN, boot, rng)
+    for label, r in (("judged by the pretended change", pretended), ("judged by the scatter of the real one", real)):
+        print(f"  {label}: a fall of {1 - math.exp(-FOUR_OF_FIVE * r[3]):.0%} or more would show four times out of five")
+
+    print("\n5. The answer")
+    if not reveal:
+        print("  hidden (--reveal shows it)")
+        return 0
+    print(f"  {'':58s} ratio   95% interval")
+    line("MAIN: changed over unchanged, district by district", real)
+    line("the same without districts", compare(whole, "changed", MAIN, boot, rng, by_district=False))
+    line("against the roads that stayed at 60 only", compare(kept60, "changed", MAIN, boot, rng))
+    for cls in ("major arterial", "minor arterial"):
+        line(f"{cls}s only", compare([u for u in whole if u.road_class == cls], "changed", MAIN, boot, rng))
+    line("mixed corners too, their events shared out", compare(shared, "changed", MAIN, boot, rng))
+    line("changed in 2019 only, pandemic included (2020 to 2025)",
+         compare([u for u in whole if u.early or u.group == "unchanged"], "changed", WITH_PANDEMIC, boot, rng))
+    line("small corners nearby (should be 1)", compare(small, "changed", MAIN, boot, rng))
+    line("SECOND TEST: roads changed in 2016, after: 2017 to Oct 2019", compare(whole, "first", FIRST, boot, rng))
+    line("small corners near those (should be 1)", compare(small, "first", FIRST, boot, rng))
+    print("\n  events a year on changed and on unchanged roads, and one over the other, with 2013 to 2018 together set to 1")
+    years = {}
+    for u in whole:
+        if u.group in ("changed", "unchanged"):
+            for t, s in u.times:
+                years.setdefault(t.year, collections.Counter())[u.group] += s
+    early = [sum(y[g] for n, y in years.items() if n < 2019) for g in ("changed", "unchanged")]
+    base = early[0] / early[1] if early[1] else math.nan
+    for n, y in sorted(years.items()):
+        rel = y["changed"] / y["unchanged"] / base if y["unchanged"] and base else math.nan
+        print(f"  {n}  {y['changed']:6.0f} {y['unchanged']:6.0f}   {rel:.2f}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

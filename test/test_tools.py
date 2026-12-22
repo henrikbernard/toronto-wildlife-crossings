@@ -15,8 +15,9 @@ def load(name):
     return mod
 
 
-extract, hotspots, places, mapper, fetch, ravines, traffic, shortlist, passages, seasons, stretches, pilot = (
-    load(n) for n in ("extract", "hotspots", "places", "map", "fetch", "ravines", "traffic", "shortlist", "passages", "seasons", "stretches", "pilot"))
+extract, hotspots, places, mapper, fetch, ravines, traffic, shortlist, passages, seasons, stretches, pilot, limits, slower = (
+    load(n) for n in ("extract", "hotspots", "places", "map", "fetch", "ravines", "traffic", "shortlist", "passages", "seasons", "stretches", "pilot",
+                      "limits", "slower"))
 HEAD = ",".join(extract.HEADER) + "\r\n"
 
 
@@ -1457,7 +1458,386 @@ class Pilot(unittest.TestCase):
                         self.assertEqual({(r["low"], r["high"]) for r in csv.DictReader(fh)}, {("", "")})
 
 
+def at_m(x, y):
+    """[lon, lat] of a point x metres east and y metres north of a corner in the middle of the city."""
+    return [-79.4 + x / (ravines.M_DEG * ravines.KX), 43.7 + y / ravines.M_DEG]
+
+
+def street_rows(streets, kind="Major Arterial"):
+    """Centreline rows for {name: [(node, x, y), ...]}: one segment between each two nodes, named A1, A2, ..."""
+    out = []
+    for name, nodes in streets.items():
+        for n, ((a, xa, ya), (b, xb, yb)) in enumerate(zip(nodes, nodes[1:]), 1):
+            out.append({"CENTRELINE_ID": f"{name.split()[0]}{n}", "LINEAR_NAME_FULL_LEGAL": name, "LINEAR_NAME_FULL": name,
+                        "FROM_INTERSECTION_ID": a, "TO_INTERSECTION_ID": b, "FEATURE_CODE_DESC": kind,
+                        "geometry": json.dumps({"type": "MultiLineString", "coordinates": [[at_m(xa, ya), at_m(xb, yb)]]})})
+    return out
+
+
+def write_rows(path, rows):
+    with open(path, "w", newline="", encoding="utf-8") as fh:
+        w = csv.DictWriter(fh, list(rows[0]))
+        w.writeheader()
+        w.writerows(rows)
+
+
+def by_law(street, between, limit, *actions):
+    return {"tableData": [{"key": "Highway", "value": street}, {"key": "Between", "value": between},
+                          {"key": "Speed Limit (km/h)", "value": str(limit)}],
+            "regulationActions": [{"regulationEffective": day, "regulationAction": what} for day, what in actions], "geoData": []}
+
+
+class Limits(unittest.TestCase):
+    # Main Street runs west to east through First, Second, Third and Fourth, 500 m apart
+    MAIN = {"Main Street": [(f"n{i}", i * 500, 0) for i in range(5)]}
+    CROSS = {f"{name} Avenue": [(f"n{i}", i * 500, 0), (f"{name}N", i * 500, 400)] for i, name in enumerate(["Zero", "First", "Second", "Third", "Fourth"])}
+
+    def network(self, extra=()):
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, "centreline.csv")
+            write_rows(p, street_rows(self.MAIN) + street_rows(self.CROSS, "Local") + list(extra))
+            return limits.read_network(p)
+
+    def cover(self, between, extra=(), coords=(), street="Main Street"):
+        segs, lines, where = self.network(extra)
+        k = limits.key(street)
+        s = limits.Street(sorted(i for i in segs if segs[i]["key"] == k), segs, where)
+        got = limits.cover({"between": between, "coords": coords}, s, lines, where)
+        return got and (sorted(got[0]), sorted(got[1]))
+
+    def test_key(self):
+        same = [("St. Clair Avenue East", "St Clair Ave E"), ("Don Mills Road", "DON MILLS RD"), ("King's Highway 27", "Highway 27"),
+                ("O'Connor Drive", "O’Connor Dr"), ("Lake Shore Boulevard West (eastbound)", "Lake Shore Blvd W"),
+                ("The Queensway", "The Queensway")]
+        for a, b in same:
+            self.assertEqual(limits.key(a), limits.key(b), a)
+        for a, b in (("The East Mall", "The West Mall"), ("East Avenue", "West Avenue"), ("Main Street", "Main Road")):
+            self.assertNotEqual(limits.key(a), limits.key(b), a)
+
+    def test_spans(self):
+        d = datetime.date
+        added, gone = (d(2016, 7, 15), "Added"), (d(2019, 7, 18), "Repealed")
+        self.assertEqual(limits.spans([]), [(d.min, d.max)])
+        self.assertEqual(limits.spans([gone]), [(d.min, d(2019, 7, 17))])
+        self.assertEqual(limits.spans([gone, added]), [(d(2016, 7, 15), d(2019, 7, 17))])
+        self.assertEqual(limits.spans([gone, (d(2021, 1, 1), "Added")]), [(d.min, d(2019, 7, 17)), (d(2021, 1, 1), d.max)])
+        # repealed again without being added in between: the later by-law counts
+        self.assertEqual(limits.spans([gone, (d(2020, 6, 19), "Repealed")]), [(d.min, d(2020, 6, 18))])
+        # replaced on one day: no gap
+        self.assertEqual(limits.spans([added, (d(2016, 7, 15), "Repealed")])[-1][1], d.max)
+
+    def test_ends_of(self):
+        self.assertEqual(limits.ends_of("First Avenue and Second Avenue"), [("First Avenue", "Second Avenue")])
+        self.assertEqual(limits.ends_of("between  A Road and B Road"), [("A Road", "B Road")])
+        self.assertEqual(limits.ends_of("Yonge Street to Mount Road"), [("Yonge Street", "Mount Road")])
+        self.assertEqual(len(limits.ends_of("Dean and Son Road and C Road")), 2)
+
+    def test_cover_corner_to_corner(self):
+        self.assertEqual(self.cover("First Avenue and Third Avenue"), (["Main2", "Main3"], []))
+        self.assertEqual(self.cover("Third Avenue and First Avenue"), (["Main2", "Main3"], []))
+        self.assertEqual(self.cover("the west end of Main Street and First Avenue"), (["Main1"], []))
+        self.assertIsNone(self.cover("First Avenue and Nowhere Avenue"))
+        self.assertIsNone(self.cover("First Avenue"))
+
+    def test_cover_from_a_point_along_the_street(self):
+        # close to a corner it is that corner; half way along a segment that one is unclear
+        self.assertEqual(self.cover("A point 30 metres east of First Avenue and Third Avenue"), (["Main2", "Main3"], []))
+        self.assertEqual(self.cover("A point 250 metres east of First Avenue and Fourth Avenue"), (["Main3", "Main4"], ["Main2"]))
+        self.assertEqual(self.cover("First Avenue and a point 500 metres east"), (["Main2"], []))
+        self.assertIsNone(self.cover("First Avenue and a point 90000 metres east"))
+        self.assertIsNone(self.cover("Third Avenue and a point 900 metres east"))       # 400 m past the end, not 400 m back from it
+        self.assertEqual(self.cover("Third Avenue and a point 540 metres east"), (["Main4"], []))      # just past it: the end
+
+    def test_cover_the_other_carriageway(self):
+        # a second Main Street 20 m to the north, with corners of its own, not joined to the first
+        other = street_rows({"Main Street": [("m1", 520, 20), ("m2", 980, 20), ("m3", 1480, 20)]})
+        for n, r in enumerate(other):
+            r["CENTRELINE_ID"] = f"Other{n + 1}"
+        self.assertEqual(self.cover("First Avenue and Second Avenue", other), (["Main2", "Other1"], []))
+
+    def test_cover_a_street_met_twice(self):
+        # Bend Road meets Main Street at First and at Third: 500 m on either side of Second, so neither side is certain
+        bend = street_rows({"Bend Road": [("n1", 500, 0), ("b", 1000, 900), ("n3", 1500, 0)]}, "Local")
+        self.assertEqual(self.cover("Bend Road and Second Avenue", bend), ([], ["Main2", "Main3"]))
+        # what both readings share is
+        self.assertEqual(self.cover("Bend Road and Fourth Avenue", bend), (["Main4"], ["Main2", "Main3"]))
+        # and the by-law's own coordinates for that corner settle it, but not those of the other one
+        third, second = ravines.xy(*at_m(1500, 0)[::-1]), ravines.xy(*at_m(1000, 0)[::-1])
+        main = limits.key("Main Street")
+        self.assertEqual(self.cover("Bend Road and Second Avenue", bend, [((main, limits.key("Bend Road")), third)]), (["Main3"], []))
+        self.assertEqual(self.cover("Bend Road and Second Avenue", bend, [((main, limits.key("Second Avenue")), second)]), ([], ["Main2", "Main3"]))
+
+    def test_cover_from_one_carriageway_to_the_other(self):
+        # Wide Road splits at w0 into two carriageways 20 m apart, which don't meet again: from corner to corner
+        # across them the way leads back to w0, but that doesn't make the part before First uncertain
+        wide = street_rows({"Wide Road": [("w0", 0, 7000), ("e1", 500, 7000), ("e2", 1000, 7000)],
+                            "Alpha Avenue": [("e1", 500, 7000), ("f1", 500, 7020)], "Beta Avenue": [("e2", 1000, 7000), ("f2", 1000, 7020)]})
+        wide += [dict(r, CENTRELINE_ID=f"Up{n}") for n, r in enumerate(street_rows({"Wide Road": [("w0", 0, 7000), ("f1", 500, 7020), ("f2", 1000, 7020)]}), 1)]
+        self.assertEqual(self.cover("Alpha Avenue and Beta Avenue", wide, street="Wide Road"), (["Up2", "Wide2"], []))
+
+    def test_no_leap_within_one_part(self):
+        # a horseshoe whose ends are 100 m apart is walked round, not jumped; a break in a street is jumped
+        shoe = street_rows({"Shoe Road": [("s0", 0, 3000), ("s1", 0, 4000), ("s2", 100, 4000), ("s3", 100, 3000)],
+                            "Broken Road": [("k0", 0, 6000), ("k1", 500, 6000)]})
+        shoe += [dict(r, CENTRELINE_ID="Broken9") for r in street_rows({"Broken Road": [("k2", 700, 6000), ("k3", 1200, 6000)]})]
+        segs, lines, where = self.network(shoe)
+        horse = limits.Street(sorted(i for i in segs if i.startswith("Shoe")), segs, where)
+        self.assertEqual(horse.way("s0", "s3")[1], ["Shoe1", "Shoe2", "Shoe3"])
+        broken = limits.Street(sorted(i for i in segs if i.startswith("Broken")), segs, where)
+        self.assertEqual(broken.way("k0", "k3")[1], ["Broken1", "Broken9"])
+
+    def test_cover_a_corner_only_roughly_known(self):
+        far = street_rows({"Fifth Avenue": [("f1", 1000, 300), ("f2", 1000, 800)]}, "Local")
+        sure, maybe = self.cover("Fifth Avenue and Fourth Avenue", far)
+        self.assertEqual(sure, ["Main4"])
+        self.assertEqual(maybe, ["Main2", "Main3"])
+
+    def test_timeline_and_status(self):
+        d = datetime.date
+
+        def became(*laid):
+            return limits.status(limits.timeline([({"limit": v, "spans": [(a, b)]}, sure) for v, a, b, sure in laid]))
+        always, end, start = d.min, d.max, d(2019, 7, 18)
+        eve = d(2019, 7, 17)
+        self.assertEqual(became(), "unchanged")                                       # 50 throughout, by the general rule
+        self.assertEqual(became((60, always, end, True)), "unchanged")
+        self.assertEqual(became((60, always, eve, True)), "changed")
+        self.assertEqual(became((60, always, d(2021, 10, 3), True)), "changed")
+        self.assertEqual(became((60, always, eve, True), (40, start, end, True)), "other")
+        self.assertEqual(became((60, always, d(2016, 7, 14), True)), "first")
+        self.assertEqual(became((60, always, d(2016, 2, 1), True)), "other")          # before July: not the wave tested
+        self.assertEqual(became((60, always, d(2017, 10, 3), True)), "other")
+        self.assertEqual(became((60, always, eve, True), (40, start, d(2020, 1, 1), False)), "unclear")
+        self.assertEqual(became((40, d(2016, 7, 15), end, True)), "other")
+        self.assertEqual(became((60, always, eve, False)), "unclear")
+        self.assertEqual(became((60, always, end, True), (40, always, end, True)), "unclear")
+        self.assertEqual(became((60, always, end, True), (60, always, end, False)), "unchanged")
+
+    def test_end_to_end(self):
+        with tempfile.TemporaryDirectory() as d:
+            os.mkdir(os.path.join(d, "raw"))
+            write_rows(os.path.join(d, "raw", "centreline.csv"), street_rows(self.MAIN) + street_rows(self.CROSS, "Local"))
+            with open(os.path.join(d, "raw", "speed_limits.json"), "w") as f:
+                json.dump([by_law("Main Street", "Zero Avenue and Second Avenue", 60, ("2019-07-18", "Repealed")),
+                           by_law("Main Street", "Second Avenue and Third Avenue", 60),
+                           by_law("Main Street (north branch)", "Third Avenue and Fourth Avenue", 20),
+                           by_law("First Avenue", "Main Street and the north end of First Avenue", 40)], f)
+            code, out, err = run(limits, "--list", d)
+            self.assertEqual((code, err), (0, ""))
+            self.assertIn("2 speed limit records on streets with an arterial part; in 0 an end could not be found", out)
+            with open(os.path.join(d, "limits.csv"), newline="") as fh:
+                got = {r["id"]: r for r in csv.DictReader(fh)}
+            self.assertEqual({i: (r["status"], r["before"], r["after"]) for i, r in got.items()},
+                             {"Main1": ("changed", "60", "50"), "Main2": ("changed", "60", "50"),
+                              "Main3": ("unchanged", "60", "60"), "Main4": ("unchanged", "50", "50")})
+            self.assertEqual(got["Main1"]["history"], "2013-01-01:60 2019-07-18:50")
+            self.assertAlmostEqual(float(got["Main1"]["length_m"]), 500, delta=1)
+            with open(os.path.join(d, "raw", "speed_limits.json"), "w") as f:
+                json.dump([by_law("Main Street", "Zero Avenue and Second Avenue", 60, ("2019-07-18", "Amended"))], f)
+            code, _, err = run(limits, d)
+            self.assertEqual(code, 1)
+            self.assertIn("unknown action", err)
+            self.assertEqual(run(limits, "--what")[0], 1)
+            self.assertEqual(run(limits, os.path.join(d, "missing"))[0], 1)
+
+
+class Slower(unittest.TestCase):
+    def unit(self, group, street, before, after, district=0, place="p", spans=None):
+        (a0, _), (b0, _) = spans or slower.MAIN
+        hour = datetime.timedelta(hours=1)
+        return slower.Unit(place, group, district, (street,) if isinstance(street, str) else street, "major arterial", "60", True,
+                           [(a0 + n * hour, 1.0) for n in range(before)] + [(b0 + n * hour, 1.0) for n in range(after)])
+
+    def test_group_of(self):
+        self.assertEqual(slower.group_of(["changed", "changed"]), "changed")
+        self.assertEqual(slower.group_of(["unchanged"]), "unchanged")
+        self.assertEqual(slower.group_of(["first"]), "first")
+        for mix in (["changed", "unchanged"], ["other"], ["unclear", "unclear"], ["changed", "first"]):
+            self.assertEqual(slower.group_of(mix), "mixed")
+
+    def test_one_street(self):
+        got = slower.one_street([self.unit("changed", ("A", "B"), 1, 1, place="1"), self.unit("changed", "B", 1, 1, place="2"),
+                                 self.unit("changed", ("C", "D"), 1, 1, place="3")])
+        self.assertEqual([u.street for u in got], ["B", "B", "D"])
+        # a corner shared out among its segments is still one corner
+        got = slower.one_street([self.unit("changed", ("A", "B"), 1, 1, place="1")] + [self.unit("changed", ("A",), 1, 1, place="2")] * 4
+                                + [self.unit("changed", ("B",), 1, 1, place=p) for p in "34"])
+        self.assertEqual(got[0].street, "B")
+
+    def test_corners(self):
+        square = slower.Districts([[[tuple(at_m(x, y)) for x, y in ((-9000, -9000), (-9000, 9000), (9000, 9000), (9000, -9000))]]])
+
+        def seg(key, status, road="major arterial", early=False, y=0.0):
+            x0, y0 = ravines.xy(*at_m(0, y)[::-1])
+            return {"key": key, "status": status, "before": "60", "class": road, "early": early, "xys": [[(x0, y0), (x0 + 1000, y0)]]}
+        segs = {"1": seg("A", "changed", early=True), "2": seg("A", "changed"), "3": seg("B", "unchanged", "minor arterial", y=2000)}
+        arms = {"both": ["1", "2"], "mix": ["2", "3"], "silent": ["3"]}
+
+        def crossing(ident, x, y, road="major arterial", city="minor"):
+            lon, lat = at_m(x, y)
+            return {"id": ident, "lat": lat, "lon": lon, "road_class": road, "city_class": city}
+        listed = [crossing("both", 0, 0), crossing("mix", 100, 0), crossing("silent", 0, 2000), crossing("small", 500, 1700, "local"),
+                  crossing("trail", 500, 300, "local", "pseudo"), crossing("far", 500, 1000, "local")]
+        day = slower.DAY(2015, 1, 1)
+        whole, shared, small = slower.corners(listed, segs, arms, {"mix": [(day, 1.0)], "small": [(day, 0.5)]}, square)
+        self.assertEqual([(u.place, u.group, u.road_class, u.early) for u in whole],
+                         [("both", "changed", "major arterial", False), ("mix", "mixed", "", False), ("silent", "unchanged", "minor arterial", False)])
+        self.assertEqual([(u.group, u.street, u.times) for u in shared if u.place == "mix"],
+                         [("changed", ("A", "B"), [(day, 0.5)]), ("unchanged", ("A", "B"), [(day, 0.5)])])
+        self.assertEqual([(u.place, u.group, u.times) for u in small], [("small", "unchanged", [(day, 0.5)])])
+
+    def test_ratio_holds_the_district_equal(self):
+        # in both districts changed roads moved like the unchanged ones; the districts themselves differ
+        units = [self.unit("changed", "A", 100, 50, 0), self.unit("unchanged", "B", 10, 5, 0),
+                 self.unit("changed", "C", 10, 20, 1), self.unit("unchanged", "D", 100, 200, 1)]
+        t = slower.tally(units, "changed", slower.MAIN).values()
+        self.assertAlmostEqual(slower.ratio(t), 1.0)
+        self.assertAlmostEqual(slower.ratio(t, by_district=False), (70 / 110) / (205 / 110))
+        units[0] = self.unit("changed", "A", 100, 25, 0)
+        t = slower.tally(units, "changed", slower.MAIN).values()
+        self.assertAlmostEqual(slower.ratio(t), 45 / 70)
+
+    def test_ratio_without_anything_to_go_by(self):
+        lone = [self.unit("changed", "A", 100, 50, 0), self.unit("unchanged", "B", 10, 5, 1)]
+        self.assertTrue(math.isnan(slower.ratio(slower.tally(lone, "changed", slower.MAIN).values())))
+        both = lone + [self.unit("changed", "C", 10, 20, 1)]    # only the district with something to compare counts
+        self.assertAlmostEqual(slower.ratio(slower.tally(both, "changed", slower.MAIN).values()), 20 / 5)
+
+    def test_tally_takes_only_its_groups_and_years(self):
+        u = self.unit("changed", "A", 2, 3)
+        u.times.extend([(slower.MAIN[0][1], 1.0), (slower.MAIN[1][0] - datetime.timedelta(seconds=1), 1.0), (slower.MAIN[1][1], 1.0)])
+        got = slower.tally([u, self.unit("first", "B", 5, 5), self.unit("mixed", "C", 5, 5)], "changed", slower.MAIN)
+        self.assertEqual(got, {"A": {(0, True): [2.0, 3.0]}})
+
+    def test_compare_finds_a_fall_and_only_a_fall(self):
+        rng = random.Random(1)
+
+        def city(fall):
+            out = []
+            for n in range(120):
+                level = rng.uniform(5, 40)
+                treated = n % 3 == 0
+                out.append(self.unit("changed" if treated else "unchanged", f"S{n}", round(level),
+                                     round(level * 0.6 * rng.uniform(0.7, 1.3) * (fall if treated else 1))))
+            return out
+        value, low, high, se = slower.compare(city(0.6), "changed", slower.MAIN, 300, rng)
+        self.assertTrue(low < value < high < 0.85 and 0.45 < value, (low, value, high))
+        self.assertTrue(0 < se < 0.2)
+        value, low, high, _ = slower.compare(city(1.0), "changed", slower.MAIN, 300, rng)
+        self.assertTrue(low < 1 < high, (low, value, high))
+        self.assertTrue(all(math.isnan(v) for v in slower.compare([], "changed", slower.MAIN, 100, rng)))
+
+    def test_nearest_and_districts(self):
+        near = slower.Nearest({"a": [[(0.0, 0.0), (2000.0, 0.0)]], "b": [[(0.0, 700.0), (2000.0, 700.0)]]})
+        self.assertEqual((near.to(1000, 100), near.to(1000, 600), near.to(1000, -499), near.to(1000, -501)), ("a", "b", "a", None))
+        two = slower.Districts([[[tuple(at_m(x, y)) for x, y in ((a, 0), (a, 1000), (a + 1000, 1000), (a + 1000, 0))]] for a in (0, 1000)])
+        spot = [ravines.xy(*at_m(x, y)[::-1]) for x, y in ((500, 500), (1500, 500), (2100, 500), (-50, 500))]
+        self.assertEqual([two.at(*p) for p in spot], [0, 1, 1, 0])
+
+    def test_speeds(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, "c.csv")
+            head = ["centreline_id", "count_date_start", "avg_speed", "avg_daily_vol"]
+            rows = [["1", "2018-05-01", "60", "1000"], ["1", "2019-10-31", "58", ""], ["1", "2020-06-01", "20", "9"], ["1", "2024-05-01", "50", "2000"],
+                    ["2", "2015-05-01", "50", "500"], ["2", "2023-05-01", "48", "500"], ["3", "2015-05-01", "50", "500"], ["2", "", "9", "9"],
+                    ["2", "2023-05-02", "900", "0"], ["9", "2015-05-01", "50", "500"]]
+            write_rows(p, [dict(zip(head, r)) for r in rows])
+            counts = slower.read_counts(p)
+        segs = {i: {"key": k, "status": s} for i, k, s in (("1", "A", "changed"), ("2", "B", "unchanged"), ("3", "B", "unchanged"), ("4", "C", "other"))}
+        pairs = slower.paired(segs, counts, 0, "changed")
+        self.assertEqual(dict(pairs), {("A", True): [(59.0, 50.0)], ("B", False): [(50.0, 48.0)]})
+        self.assertEqual(slower.gap(pairs.items()), (-9.0, -2.0, -7.0))
+        cars = slower.gap(slower.paired(segs, counts, 1, "changed").items())
+        self.assertAlmostEqual(math.exp(cars[2]), 2.0)
+        self.assertTrue(math.isnan(slower.gap([])[2]))
+
+    def test_end_to_end(self):
+        with tempfile.TemporaryDirectory() as d:
+            os.mkdir(os.path.join(d, "raw"))
+            # 12 streets one km apart, each of three segments; every other one went from 60 to 50
+            names = [f"Street{n:02d} Road" for n in range(12)]
+            grid = {name: [(f"{n}-{i}", i * 600, n * 1000) for i in range(4)] for n, name in enumerate(names)}
+            write_rows(os.path.join(d, "raw", "centreline.csv"), street_rows(grid))
+            write_rows(os.path.join(d, "limits.csv"), [
+                {"id": f"Street{n:02d}{i}", "street": names[n], "road_class": "major arterial", "length_m": 600,
+                 "status": "unchanged" if n % 2 else "changed", "before": 60, "after": 60 if n % 2 else 50,
+                 "history": "2013-01-01:60" + ("" if n % 2 else " 2019-07-18:50" if n else " 2021-07-18:50")}
+                for n in range(12) for i in (1, 2, 3)])
+            cross, place, report = [], [], []
+            for n in range(12):
+                for i in range(4):
+                    lon, lat = at_m(i * 600, n * 1000)
+                    cross.append({"id": f"{n}-{i}", "lat": lat, "lon": lon, "road_class": "major arterial", "names": 2, "city_class": "minor"})
+                    place.append({"street_a": f"S{n}", "street_b": f"C{i}", "match": "one", "kind": "road", "ids": f"{n}-{i}"})
+                    for year in range(2013, 2026):
+                        for month in range(1, 13 if year < 2020 or n % 2 else 7):     # half the reports go, on the changed roads
+                            report.append({"created": f"{year}-{month:02d}-{1 + n:02d} 08:00:00", "kind": "wildlife", "place": "intersection",
+                                           "street_a": f"S{n}", "street_b": f"C{i}"})
+            lon, lat = at_m(300, 200)                                # a small corner 200 m from the first street
+            cross.append({"id": "small", "lat": lat, "lon": lon, "road_class": "local", "names": 2, "city_class": "minor"})
+            place.append({"street_a": "X", "street_b": "Y", "match": "one", "kind": "road", "ids": "small"})
+            report.append({"created": "2014-01-01 08:00:00", "kind": "wildlife", "place": "intersection", "street_a": "X", "street_b": "Y"})
+            write_rows(os.path.join(d, "crossings.csv"), cross)
+            write_rows(os.path.join(d, "places.csv"), place)
+            write_rows(os.path.join(d, "dead_animals.csv"), report)
+            write_rows(os.path.join(d, "raw", "counts_midblock_all.csv"), [
+                {"centreline_id": f"Street{n:02d}2", "count_date_start": day, "avg_speed": speed - (0 if n % 2 or day < "2020" else 6), "avg_daily_vol": 20000}
+                for n in range(12) for day, speed in (("2018-05-01", 60), ("2024-05-01", 58))])
+            ring = [tuple(at_m(x, y)) for x, y in ((-5000, -5000), (-5000, 20000), (9000, 20000), (9000, -5000), (-5000, -5000))]
+            with zipfile.ZipFile(os.path.join(d, "raw", "districts.zip"), "w") as z:
+                z.writestr("D.shp", shp_bytes([[ring]]))
+            code, out, err = run(slower, "--boot", "200", d)
+            self.assertEqual((code, err), (0, ""))
+            self.assertRegex(out, r"changed +24 corners +1968 events")       # 6 streets of 4 corners, 82 months
+            self.assertRegex(out, r"small +1 corners +1 events")
+            self.assertIn("6 changed stretches on 6 streets, 6 unchanged on 6", out)
+            self.assertIn("difference -6.0 km/h, 95% interval -6.0 to -6.0", out)
+            self.assertIn("the pretended change shows nothing, as it should", out)
+            self.assertIn("hidden", out)
+            self.assertNotIn("MAIN", out)
+            code, shown, _ = run(slower, "--boot", "200", "--reveal", d)
+            self.assertEqual(code, 0)
+            self.assertRegex(shown, r"MAIN: changed over unchanged, district by district +0\.50   0\.50 to 0\.50")
+            self.assertRegex(shown, r"changed in 2019 only, pandemic included \(2020 to 2025\) +0\.50")
+            self.assertRegex(shown, r"\n  2024 +144 +288   0\.50\n")
+            self.assertTrue(shown.startswith(out[:out.index("5. The answer")]))      # hiding the answer changes nothing else
+            for bad in (["--boot", "5"], ["--boot"], ["--days", "nan"], ["--what"], ["--days", "x"]):
+                self.assertEqual(run(slower, *bad, d)[0], 1, bad)
+            with open(os.path.join(d, "limits.csv")) as fh:
+                kept = fh.read().splitlines(True)
+            with open(os.path.join(d, "limits.csv"), "w") as fh:
+                fh.writelines(kept[:-1])                                             # a segment short: made from another street file
+            code, _, err = run(slower, d)
+            self.assertEqual(code, 1)
+            self.assertIn("run tools/limits again", err)
+            self.assertEqual(run(slower, os.path.join(d, "missing"))[0], 1)
+
+
 class Fetch(unittest.TestCase):
+    def test_records_from_a_stream(self):
+        items = [{"a": "x, [1] é", "b": [1, {"c": 2}]}, {"a": 'say "value": [', "b": []}, {"n": 3}]
+        body = json.dumps({"head": {"at": [0]}, "value": items, "tail": 1}, ensure_ascii=False).encode()
+        for step in (1, 2, 7, 1000):
+            self.assertEqual(list(fetch.records(io.BytesIO(body), step=step)), items)
+        self.assertEqual(list(fetch.records(io.BytesIO(b'{"value": []}'))), [])
+        for bad in (body[:-20], b'{"value": [{"a": 1}, {"a": ', b"<html>", b""):
+            with self.assertRaises(ValueError):
+                list(fetch.records(io.BytesIO(bad), step=5))
+        with self.assertRaises(ValueError):
+            list(fetch.records(io.BytesIO(body), limit=10))
+
+    def test_limits_keep_no_names(self):
+        full = by_law("Main Street", "A Road and B Road", 40, ("2020-01-01", "Added"))
+        full["Owner2"] = "Somebody"
+        full["regulationActions"][0]["regulationOwner"] = "Somebody"
+        full["geoData"] = [{"from": "Main St", "to": "A Rd", "lat": 43.7, "lon": -79.4, "geoID": 7}]
+        parking = {"tableData": [{"key": "Highway", "value": "Main Street"}, {"key": "Maximum Period Permitted", "value": "1 hour"}]}
+        got = fetch.limits([parking, full, {"tableData": None}])
+        self.assertEqual(len(got), 1)
+        self.assertNotIn("Somebody", json.dumps(got))
+        self.assertEqual(got[0]["geoData"], [{"from": "Main St", "to": "A Rd", "lat": 43.7, "lon": -79.4}])
+        self.assertEqual(got[0]["regulationActions"], [{"regulationEffective": "2020-01-01", "regulationAction": "Added"}])
+
     def test_usable(self):
         with tempfile.TemporaryDirectory() as d:
             p = os.path.join(d, "f")

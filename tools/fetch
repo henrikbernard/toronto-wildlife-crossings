@@ -6,19 +6,25 @@ Asks the city's open data catalogue (CKAN) for each dataset's file list.
 - "311 Service Requests - Customer Initiated": each yearly ZIP and the readme. A
   file already present is fetched again only if the catalogue says it changed after
   our copy was downloaded (the current year's file changes monthly), or with --force.
-- The background for the map (intersections, street centrelines, ravine areas) and
-  the latest traffic counts: fetched once. The city refreshes these daily, and a few
+- The background for the map (intersections, street centrelines, ravine areas), the
+  traffic counts, and the city's four community council districts: fetched once. The city refreshes these daily, and a few
   new streets or counts don't matter here, so they are fetched again only with --force.
+- The speed limits in the traffic by-law, also fetched once. The city publishes them only
+  inside one file of all its traffic and parking rules, over 1 GB. It is read as it
+  arrives and only the speed limit records are kept, without the names of the staff who
+  entered them (speed_limits.json, about 3 MB; takes a minute or more).
 A download replaces the copy we have only if it is the kind of file expected.
 The downloads are untrusted data: nothing here unpacks or runs them.
 """
-import csv, datetime, itertools, json, os, re, sys, urllib.parse, urllib.request, zipfile
+import codecs, csv, datetime, itertools, json, os, re, sys, urllib.parse, urllib.request, zipfile
 
 CKAN = "https://ckan0.cf.opendata.inter.prod-toronto.ca"
 DATASET = "311-service-requests-customer-initiated"
 HOSTS = {"ckan0.cf.opendata.inter.prod-toronto.ca", "www.toronto.ca", "opendata.toronto.ca"}
 RAW = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "data", "raw")
 MAX = 500 * 1024 * 1024
+MAX_LIST = 4 * 1024 * 1024 * 1024   # the by-law file, which is never held whole
+MAX_RECORD = 64 * 1024 * 1024       # one record of it
 # (dataset, exact name of the file in the catalogue, name here, what it must be)
 BACKGROUND = [
     ("intersection-file-city-of-toronto", "Centreline Intersection - 4326.csv", "intersections.csv", "csv:geometry"),
@@ -29,6 +35,11 @@ BACKGROUND = [
      "counts_intersections.csv", "csv:total_vehicle"),
     ("traffic-volumes-midblock-vehicle-speed-volume-and-classification-counts", "svc_most_recent_summary_data",
      "counts_midblock.csv", "csv:avg_daily_vol"),
+    # every traffic count on a stretch of street since the 1990s, with speeds where they were measured
+    ("traffic-volumes-midblock-vehicle-speed-volume-and-classification-counts", "svc_summary_data.csv",
+     "counts_midblock_all.csv", "csv:avg_speed"),
+    ("community-council-boundaries", "Community Council Boundaries Data - 4326.zip", "districts.zip", "shp"),
+    ("traffic-and-parking-by-law-schedules", "Traffic and parking by-law schedules", "speed_limits.json", "limits"),
     # bridges with a span of 3 m or more and culverts with an opening of 3 m or more
     ("bridge-structure", "bridges-structure - 4326.csv", "structures.csv", "csv:LOC_DESC"),
 ]
@@ -99,8 +110,76 @@ def usable(path, what):
     return bool(names)
 
 
+def records(stream, limit=MAX_LIST, step=4 * 1024 * 1024):
+    """The objects of the list named "value" in a JSON file, one at a time, from a stream of bytes."""
+    text, decode, parse = "", codecs.getincrementaldecoder("utf-8")(), json.JSONDecoder()
+    read, inside, done = 0, False, False
+    while not done:
+        chunk = stream.read(step)
+        read += len(chunk)
+        if read > limit:
+            raise ValueError(f"larger than {limit} bytes")
+        text += decode.decode(chunk, final=not chunk)
+        if not inside:
+            m = re.search(r'"value"\s*:\s*\[', text)
+            if m:
+                text, inside = text[m.end():], True
+        at = 0
+        while inside:
+            while at < len(text) and text[at] in " \r\n\t,":
+                at += 1
+            if at < len(text) and text[at] == "]":
+                done = True
+                break
+            try:
+                item, at = parse.raw_decode(text, at)
+            except json.JSONDecodeError:
+                break               # cut off by the end of this chunk
+            yield item
+        text = text[at:]
+        if len(text) > MAX_RECORD:
+            raise ValueError("a record that never ends, or no list of records")
+        if not chunk and not done:
+            raise ValueError("the file is cut off, or is not a list of records")
+
+
+def limits(items):
+    """Of the by-law's records, the speed limits, and of those only what tools/limits reads."""
+    out = []
+    for r in items:
+        table = [{"key": c.get("key"), "value": c.get("value")} for c in r.get("tableData") or []]
+        if not any("speed limit" in str(c["key"]).lower() for c in table):
+            continue
+        out.append({"tableData": table,
+                    "regulationActions": [{k: a.get(k) for k in ("regulationEffective", "regulationAction")}
+                                          for a in r.get("regulationActions") or []],
+                    "geoData": [{k: g.get(k) for k in ("from", "to", "lat", "lon")} for g in r.get("geoData") or []]})
+    return out
+
+
+def download_limits(url, path):
+    """Read the by-law file as it arrives and keep its speed limits."""
+    check(url)
+    req = urllib.request.Request(url, headers={"User-Agent": "python-urllib"})
+    with OPENER.open(req, timeout=120) as r:
+        kept = limits(records(r))
+    if len(kept) < 1000:            # it has thousands
+        raise ValueError(f"only {len(kept)} speed limits found (kept the old copy, if any)")
+    tmp = path + ".part"
+    try:
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(kept, f, ensure_ascii=False, separators=(",", ":"))
+        os.replace(tmp, path)
+    finally:
+        if os.path.exists(tmp):
+            os.remove(tmp)
+    return os.path.getsize(path)
+
+
 def download(url, path, what):
     """Fetch url to path, keeping the old copy unless the new one is usable."""
+    if what == "limits":
+        return download_limits(url, path)
     tmp = path + ".part"
     try:
         data = get(url, MAX)

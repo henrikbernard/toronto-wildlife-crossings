@@ -116,8 +116,10 @@ current folder, which matters next to downloaded files.
 Run them in this order:
 
 - `python3 -I tools/fetch` downloads the yearly 311 files and the map background
-  (intersections, street centrelines, ravine areas), the latest traffic counts and
-  the city's bridges and culverts into `data/raw/` (about 150 MB; not in git).
+  (intersections, street centrelines, ravine areas), the traffic counts, the city's
+  bridges and culverts, its council districts and the speed limits in its by-law into
+  `data/raw/` (about 160 MB; not in git). For the speed limits it reads through a file of
+  over 1 GB, which takes a minute or more.
 - `python3 -I tools/extract` writes all dead-animal requests into `data/dead_animals.csv`
   and warns if a request type was renamed again.
 - `python3 -I tools/hotspots` tests whether the same intersections come back year after year.
@@ -138,6 +140,11 @@ Run them in this order:
   fence could run without a gap.
 - `python3 -I tools/pilot` forecasts each of those stretches, says what a fence could save
   there, and how likely it is that anyone could show that it worked.
+- `python3 -I tools/limits` works out from the by-law what the speed limit was on every
+  stretch of arterial road from 2013 to 2025, and when it changed.
+- `python3 -I tools/slower` tests whether fewer dead animals were reported where the limit
+  went from 60 to 50 km/h. It prints the answer only with `--reveal`; the method was fixed
+  before anyone had seen it.
 - `python3 -I tools/map` builds the data files for the map page in `map/`.
 - `python3 -I test/test_tools.py` runs the tests.
 

@@ -1,0 +1,535 @@
+#!/usr/bin/env python3
+"""Which speed limit did each stretch of arterial road have, and when did it change?
+
+Usage: python3 -I tools/limits [--list] [data_dir]     (default: data; --list names every record left out)
+Reads  data/raw/speed_limits.json   the speed limit schedules of the city's by-law data (tools/fetch)
+       data/raw/centreline.csv      the city's street network
+Writes data/limits.csv: id, street, road_class, length_m, status, before, after, history
+
+The by-law names a street, "between X and Y", a limit and the dates it was added and
+repealed. A street not named has the city's general limit, 50 km/h. So a stretch went
+from 60 to 50 when its "60" was repealed and nothing took its place. Here each record
+is laid over the street segments between X and Y:
+  - X and Y are looked up where a line of that name meets the street. "A point 300
+    metres west of X" is measured from there, in a straight line.
+  - If X meets the street at several places far apart, and the record's own coordinates
+    don't say which, the segments between the nearest and the farthest are unclear.
+  - The record covers the shortest way along the street from X to Y, and any other
+    carriageway of the same street running beside it.
+A segment's limit on a day is that of the record in force then. Two records in force with
+different limits, or an end that can't be found, make the segments concerned unclear for
+that time; if neither end can be found the whole street is (unless the record can't matter:
+see main). Nothing unclear is used, and how much that is gets printed.
+
+status   what became of the limit from 2013-01-01 to 2025-12-31, leaving out FROM to TO
+         (2019-07-01 to 2021-12-31), when most limits changed:
+           changed    60 all the time before, 50 all the time after
+           first      60 to 50 in 2016, and not touched since (an earlier, smaller wave)
+           unchanged  one and the same limit throughout, that window included
+           other      anything else, such as 50 to 40, or changed in 2024
+           unclear    see above
+before, after  the limit on 2019-06-30 and on 2022-01-01 (blank if unclear)
+history  every limit from 2013 on, with the date it began
+
+What this can't say: the dates are those of the by-law. The signs went up later, for the
+main wave in November and December 2019 (the city's web page on speed limits).
+"""
+import collections, csv, datetime, heapq, importlib.machinery, importlib.util, json, math, os, re, sys
+
+sys.dont_write_bytecode = True
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)        # -I leaves the script's folder off the path
+
+
+def sibling(name):
+    loader = importlib.machinery.SourceFileLoader(name, os.path.join(HERE, name))
+    spec = importlib.util.spec_from_loader(name, loader)
+    mod = importlib.util.module_from_spec(spec)
+    loader.exec_module(mod)
+    return mod
+
+
+ravines = sibling("ravines")
+
+ARTERIAL = {"Major Arterial", "Minor Arterial"}
+ROADS = ARTERIAL | {"Collector", "Local", "Expressway", "Access Road", "Major Arterial Ramp", "Minor Arterial Ramp"}
+GENERAL = 50                    # km/h where no record says otherwise
+DAY = datetime.date
+START, END = DAY(2013, 1, 1), DAY(2025, 12, 31)      # the years of reports used
+FROM, TO = DAY(2019, 7, 1), DAY(2021, 12, 31)        # when most limits changed
+WAVE1 = (DAY(2016, 7, 1), DAY(2016, 12, 31))
+BESIDE_M = 60.0                 # another carriageway of the street runs at most this far from the first
+MEET_M = 100.0                  # a named line that ends this close to the street meets it
+NEAR_M = 600.0                  # one that comes no closer than this is taken as a rough mark, and the street around it as unclear
+GAP_M = 600.0                   # a street that breaks off and goes on within this distance is one street
+APART_M = 150.0                 # meeting places further apart than this are different places
+OUT = ["id", "street", "road_class", "length_m", "status", "before", "after", "history"]
+WORDS = {"RD": "ROAD", "AVE": "AVENUE", "AV": "AVENUE", "ST": "STREET", "BLVD": "BOULEVARD", "DR": "DRIVE", "CRES": "CRESCENT",
+         "CRT": "COURT", "CT": "COURT", "PL": "PLACE", "GT": "GATE", "TER": "TERRACE", "PKWY": "PARKWAY", "LN": "LANE", "SQ": "SQUARE",
+         "TRL": "TRAIL", "CIR": "CIRCLE", "GDNS": "GARDENS", "HTS": "HEIGHTS", "HWY": "HIGHWAY"}
+SIDES = {"EAST": (1, 0), "WEST": (-1, 0), "NORTH": (0, 1), "SOUTH": (0, -1)}
+SIDES.update({n + e: (SIDES[n][0] * 0.7071 + SIDES[e][0] * 0.7071, SIDES[n][1] * 0.7071 + SIDES[e][1] * 0.7071)
+              for n in ("NORTH", "SOUTH") for e in ("EAST", "WEST")})
+SHORT = {"E": "EAST", "W": "WEST", "N": "NORTH", "S": "SOUTH"}
+# Names the by-law and the street file write in different ways, spelled as key() gives them.
+ALSO = {"HIGHWAY401": ("HIGHWAY401C", "HIGHWAY401X"), "HIGHWAYNO401": ("HIGHWAY401C", "HIGHWAY401X"),
+        "HIGHWAY401RAMP": ("HIGHWAY401C", "HIGHWAY401X"),
+        "HIGHWAY427": ("HIGHWAY427", "HIGHWAY427C", "HIGHWAY427X"), "HIGHWAY2AWESTBOUNDRAMP": ("2AWESTKINGSTONRDRAMP",),
+        "FREDERICKGGARDINEREXPRESSWAY": ("FGGARDINERC", "FGGARDINERXY"),
+        "DUNCANMILLSROAD": ("DUNCANMILLROAD",), "LOWERCOXWELLAVENUE": ("COXWELLAVENUE",), "OAKWOODROAD": ("OAKWOODAVENUE",),
+        "RIVERSTREETRAMP": ("BAYVIEWSOUTHRIVERSTRAMP", "RIVERSTBAYVIEWSOUTHRAMP"),
+        "BAYVIEWAVENUERAMP": ("BAYVIEWSOUTHRIVERSTRAMP", "RIVERSTBAYVIEWSOUTHRAMP"),
+        "NINTHLINE": ("STAINESROAD", "REESORROAD"),   # it meets Steeles Avenue somewhere between these two
+        "EASTERNAVENUEDIVERSION": ("EASTERNAVEDIVERSION",), "CLNOMOREDRIVE": ("CLONMOREDRIVE",), "STCLAIRAVENUEEAS": ("STCLAIRAVENUE",), "HUMBERBRIDGE": ("HUMBERRIVER",),
+        "DUNBLOORROAD": ("DUNBLOORROAD", "KIPLINGAVENUE")}   # Dunbloor Road went when the Six Points junction was rebuilt
+# Records about an arterial whose own name differs from the street file's.
+RENAMED = {"EASTERNAVENUEDIVERSION": "EASTERNAVEDIVERSION", "DOVERCOOURTROAD": "DOVERCOURTROAD"}
+# Records read by hand, (street, between) as in the by-law -> what is meant. Three name streets that
+# Midland Avenue never meets but Military Trail does, in this order; the others word their ends in a way no rule here reads.
+BY_HAND = {
+    ("Midland Avenue", "Ellesmere Road and Highcastle Road"): ("Military Trail", "Ellesmere Road and Highcastle Road"),
+    ("Midland Avenue", "Highcastle Road and Neilson Road"): ("Military Trail", "Highcastle Road and Neilson Road"),
+    ("Midland Avenue", "Neilson Road and Morningside Avenue"): ("Military Trail", "Neilson Road and Morningside Avenue"),
+    ("Highway 27", "The northerly limit of the Highway 401 overpass and Belfield Road"): ("Highway 27", "Highway 401 and Belfield Road"),
+    ("Dundas Street West", "Dunbloor Road and King's Highway 27"): ("Dundas Street West", "Dunbloor Road and Highway 427"),
+    ("Dundas Street West", "King's Highway 27 and East Mall Crescent"): ("Dundas Street West", "Highway 427 and East Mall Crescent"),
+    ("Lake Shore Boulevard West (eastbound)", "South of Frederick G. Gardiner Expressway, between Palace Pier Court and the Humber River"):
+        ("Lake Shore Boulevard West", "Palace Pier Court and Humber River"),
+    ("Lake Shore Boulevard West (westbound)", "North of Frederick G. Gardiner Expressway, between Toronto Transit Commission streetcar "
+     "underpass located north of Frederick G. Gardiner Expressway at a point approximately 450 metres west of the Humber River and Lake "
+     "Shore Boulevard West"): ("Lake Shore Boulevard West", "Palace Pier Court and a point 450 metres west of the Humber River"),
+    ("Lake Shore Boulevard West (westbound)", "North of Frederick G. Gardiner Expressway, between the Humber River and the Toronto Transit "
+     "Commission streetcar underpass located north of the Frederick G. Gardiner Expressway at a point approximately 450 metres west of the "
+     "Humber River"): ("Lake Shore Boulevard West", "Humber River and a point 450 metres west of the Humber River"),
+}
+
+
+def key(name):
+    """A street name without what the two files write differently: case, dots, spaces, short
+    forms of the type, "King's Highway", a part in brackets, and East/West/North/South at the end."""
+    s = re.sub(r"\([^)]*\)", " ", name.upper())
+    s = re.sub(r"^\s*THE (?!(EAST|WEST) MALL|QUEENSWAY|KINGSWAY|DONWAY|ESPLANADE|WESTWAY|BRIDLE|POND)", "", re.sub(r"[.'’`]", "", s).replace("-", " "))
+    w = [SHORT.get(x, x) if i else x for i, x in enumerate(s.split())]
+    if len(w) > 1 and w[-1] in SIDES:
+        w.pop()
+    if len(w) > 1:
+        w[-1] = WORDS.get(w[-1], w[-1])
+    if w[:2] == ["KINGS", "HIGHWAY"]:
+        w = w[1:]
+    return "".join(w)
+
+
+def read_network(path):
+    """({id: {key, name, kind, a, b, xys, len}} for streets, {key: {node}} for lines of any
+    kind, {node: (x, y)} from the ends of the shapes)."""
+    csv.field_size_limit(256 * 1024 * 1024)
+    segs, lines, where = {}, collections.defaultdict(set), {}
+    with open(path, newline="", encoding="utf-8") as fh:
+        rows = csv.DictReader(fh)
+        need = {"CENTRELINE_ID", "LINEAR_NAME_FULL_LEGAL", "LINEAR_NAME_FULL", "FROM_INTERSECTION_ID", "TO_INTERSECTION_ID",
+                "FEATURE_CODE_DESC", "geometry"}
+        missing = need - set(rows.fieldnames or [])
+        if missing:
+            raise ValueError(f"{os.path.basename(path)} lacks the column(s) {', '.join(sorted(missing))}")
+        for r in rows:
+            a, b, name = r["FROM_INTERSECTION_ID"], r["TO_INTERSECTION_ID"], r["LINEAR_NAME_FULL_LEGAL"] or r["LINEAR_NAME_FULL"] or ""
+            if not a or not b or not name:
+                continue
+            try:
+                xys = [[ravines.xy(float(c[1]), float(c[0])) for c in line] for line in json.loads(r["geometry"])["coordinates"]
+                       if len(line) > 1 and all(ravines.in_city(float(c[0]), float(c[1])) for c in line)]
+            except (ValueError, KeyError, IndexError, TypeError):
+                xys = []
+            if not xys:
+                continue
+            k = key(name)
+            lines[k] |= {a, b}
+            where.setdefault(a, xys[0][0])
+            where.setdefault(b, xys[-1][-1])
+            if r["FEATURE_CODE_DESC"] in ROADS:
+                segs[r["CENTRELINE_ID"]] = {"key": k, "name": name, "short": r["LINEAR_NAME_FULL"] or name,
+                                            "kind": r["FEATURE_CODE_DESC"], "a": a, "b": b, "xys": xys,
+                                            "len": sum(math.dist(p, q) for xy in xys for p, q in zip(xy, xy[1:]))}
+    return segs, lines, where
+
+
+class Street:
+    """The segments of one street name, as a graph from meeting place to meeting place."""
+
+    def __init__(self, ids, segs, where):
+        self.ids, self.segs, self.where = ids, segs, where
+        self.at = collections.defaultdict(list)
+        for i in ids:
+            self.at[segs[i]["a"]].append((segs[i]["b"], i))
+            self.at[segs[i]["b"]].append((segs[i]["a"], i))
+        part = {}                   # which of the street's separate parts a node is in
+        for first in sorted(self.at):
+            todo = [] if first in part else [first]
+            while todo:
+                n = todo.pop()
+                if n not in part:
+                    part[n] = first
+                    todo += [m for m, _ in self.at[n]]
+        self.leaps = collections.defaultdict(list)   # across a break, from a loose end of one part to one of another
+        loose = sorted(n for n, to in self.at.items() if len(to) == 1)
+        for k, n in enumerate(loose):
+            for m in loose[k + 1:]:
+                d = math.dist(where[n], where[m])
+                if d <= GAP_M and part[n] != part[m]:
+                    self.leaps[n].append((m, d))
+                    self.leaps[m].append((n, d))
+
+    def way(self, start, goal):
+        """(metres, [segment ids]) of the shortest way between two nodes, or None."""
+        best, back, heap = {start: 0.0}, {}, [(0.0, start)]
+        while heap:
+            d, n = heapq.heappop(heap)
+            if n == goal:
+                out = []
+                while n != start:
+                    n, i = back[n]
+                    if i is not None:
+                        out.append(i)
+                return d, out[::-1]
+            if d > best[n]:
+                continue
+            for m, i, far in [(m, i, self.segs[i]["len"]) for m, i in self.at[n]] + [(m, None, 3 * far) for m, far in self.leaps[n]]:
+                e = d + far
+                if e < best.get(m, math.inf):
+                    best[m], back[m] = e, (n, i)
+                    heapq.heappush(heap, (e, m))
+        return None
+
+    def along(self, start, far, dx, dy):
+        """The point a distance along the street from a node, on the side of it where (dx, dy) points, as
+        (node nearest to it by the street, (x, y)), or None. A distance in the by-law is taken as measured along the street."""
+        best, heap, found = {start: 0.0}, [(0.0, start)], []
+        x0, y0 = self.where[start]
+        while heap:
+            d, n = heapq.heappop(heap)
+            if d > best[n]:
+                continue
+            for m, i, size in [(m, i, self.segs[i]["len"]) for m, i in self.at[n]] + [(m, None, size) for m, size in self.leaps[n]]:
+                if i is not None and d <= far <= d + size and size:
+                    line = max(self.segs[i]["xys"], key=len)
+                    x, y = middle(line if self.segs[i]["a"] == n else line[::-1], (far - d) / size)
+                    found.append((m, d + size - far, (n if far - d <= size / 2 else m, (x, y)), (x - x0) * dx + (y - y0) * dy))
+                if d + size < min(far, best.get(m, math.inf)):
+                    best[m] = d + size
+                    heapq.heappush(heap, (d + size, m))
+        # (a point that is nearer by the segment's other end is on the way back, past the end of the street)
+        found = [(on_side, spot) for m, on, spot, on_side in found if best.get(m, math.inf) + on >= far - 1e-6]
+        if not any(on_side > 0 for on_side, _ in found):       # the street stops just short of it
+            found = [((x - x0) * dx + (y - y0) * dy, (n, (x, y))) for n, d in best.items() if far - d <= MEET_M for x, y in [self.where[n]]]
+        top = max(found, default=(0, None))
+        return top[1] if top[0] > 0 else None
+
+    def beside(self, way):
+        """The way, with the street's segments that run beside it (its other carriageway)."""
+        pts = [xy for i in way for xy in self.segs[i]["xys"]]
+        got = set(way)
+        if not pts:
+            return got
+        for i in self.ids:
+            if i in got:
+                continue
+            line = max(self.segs[i]["xys"], key=len)
+            probes = [middle(line, f) for f in (0.25, 0.5, 0.75)]
+            if all(min(nearest(p, xy)[0] for xy in pts) <= BESIDE_M for p in probes) \
+                    and not self.end_on(probes[1], way):
+                got.add(i)
+        return got
+
+    def end_on(self, p, way):
+        """Is the way nearest to p at one of its own two ends? Then p lies past it, not beside it."""
+        _, t, i = min((*nearest(p, xy), i) for i in way for xy in self.segs[i]["xys"])
+        s = self.segs[i]
+        node = s["a"] if t == 0 else s["b"] if t == 1 else None
+        return node is not None and sum(node in (self.segs[j]["a"], self.segs[j]["b"]) for j in way) == 1
+
+
+def nearest(p, xy):
+    """(metres from p to a line, how far along the line the nearest point is, 0 to 1)."""
+    best, at, run, total = math.inf, 0.0, 0.0, sum(math.dist(a, b) for a, b in zip(xy, xy[1:])) or 1.0
+    for (ax, ay), (bx, by) in zip(xy, xy[1:]):
+        dx, dy = bx - ax, by - ay
+        n = dx * dx + dy * dy
+        t = 0.0 if n == 0 else max(0.0, min(1.0, ((p[0] - ax) * dx + (p[1] - ay) * dy) / n))
+        d = math.hypot(p[0] - ax - t * dx, p[1] - ay - t * dy)
+        if d < best:
+            best, at = d, (run + t * math.sqrt(n)) / total
+        run += math.sqrt(n)
+    return best, (0 if at <= 1e-9 else 1 if at >= 1 - 1e-9 else at)
+
+
+def middle(xy, share):
+    """The point a share of the way along a line."""
+    left = share * sum(math.dist(a, b) for a, b in zip(xy, xy[1:]))
+    for a, b in zip(xy, xy[1:]):
+        d = math.dist(a, b)
+        if left <= d and d:
+            return a[0] + (b[0] - a[0]) * left / d, a[1] + (b[1] - a[1]) * left / d
+        left -= d
+    return xy[-1]
+
+
+def ends_of(text):
+    """The ways to read "X and Y" (or "X to Y") as two places; either may hold an "and" of its own."""
+    text = re.sub(r"^\s*between\s+", "", " ".join(text.split()), flags=re.I)
+    cut = [m.span() for m in re.finditer(r" and ", text)] or [m.span() for m in re.finditer(r" to ", text)]
+    return [(text[:a], text[b:]) for a, b in cut]
+
+
+DIR = r"((?:north|south) ?(?:east|west)|north|south|east|west)"
+POINT = re.compile(r"^(?:a )?(?:point )?(?:approximately |about )?([\d,.]+) met(?:re|er)s? (?:further )?" + DIR
+                   + r"(?:erly)?(?: of (.+))?$", re.I)
+TIP = re.compile(r"^(?:the )?" + DIR + r"(?:erly)?(?: of)? end of (.+)$", re.I)
+WHICH = re.compile(r"\(" + DIR + r"(?:erly)? (?:intersection|leg|junction)\)", re.I)
+BRANCH = re.compile(r"\([^)]*\b(branch|ramp|channel)\b[^)]*\)", re.I)
+EDGE = re.compile(r"^(?:the )?(?:(?:north|south|east|west)(?:erly)? limit|cent(?:re|er) line) of (.+)$", re.I)
+
+
+def side(word):
+    return SIDES[word.upper().replace(" ", "")]
+
+
+def places(text, street, lines, where, coords, other=None):
+    """The nodes of the street that a by-law's words can mean: [(node, (x, y) meant, metres it may be off)].
+    other: the words for the record's other end, for "a point 400 metres north"."""
+    text = text.strip()
+    m = EDGE.match(text)
+    if m:                       # the width of a bridge or a road doesn't matter here
+        return places(m.group(1), street, lines, where, coords, other)
+    m = POINT.match(text)
+    if m:
+        dx, dy = side(m.group(2))
+        far = float(m.group(1).replace(",", ""))
+        base = m.group(3) or other
+        if not base or (not m.group(3) and POINT.match(base)):
+            return []
+        out = []
+        for n, _, off in places(base, street, lines, where, coords):
+            spot = street.along(n, far, dx, dy)
+            if spot:
+                out.append((*spot, off))
+        return out
+    m = TIP.match(text)
+    if m:
+        if key(m.group(2)) != street.segs[street.ids[0]]["key"]:
+            return []
+        dx, dy = side(m.group(1))
+        node = max(street.at, key=lambda n: where[n][0] * dx + where[n][1] * dy)
+        return [(node, where[node], 0.0)]
+    nodes, rough, said = set(), [], set()
+    for part in text.split("/"):
+        k = key(part)
+        met = set().union(*(lines.get(j, set()) for j in ALSO.get(k, (k,))))
+        given = {n for names, xy in coords if k in names for n in street.at if math.dist(where[n], xy) <= MEET_M}
+        said |= given
+        got = met & set(street.at)
+        if not got:             # it ends just beside the street, or crosses over it without a shared point
+            ways = sorted((math.dist(where[n], where[o]), n) for n in street.at for o in met if o in where)
+            got = {n for d, n in ways if d <= MEET_M}
+            if not got:         # the by-law's own coordinates for that corner, if it gives them
+                got = given
+            if not got and ways and ways[0][0] <= NEAR_M:
+                rough.append(ways[0])
+        nodes |= got
+    if not nodes:
+        return [(n, where[n], d) for d, n in rough[:1]]
+    m = WHICH.search(text)
+    if m:
+        dx, dy = side(m.group(1))
+        top = max(where[n][0] * dx + where[n][1] * dy for n in nodes)
+        nodes = {n for n in nodes if top - (where[n][0] * dx + where[n][1] * dy) <= MEET_M}
+    meant = nodes & said
+    if meant:                   # the record's own coordinates pick one of several meeting places
+        nodes = {n for n in nodes if any(math.dist(where[n], where[s]) <= APART_M for s in meant)}
+    return sorted((n, where[n], 0.0) for n in nodes)
+
+
+def cover(record, street, lines, where):
+    """(segments the record covers for certain, segments it may cover), or None if an end can't be found."""
+    for left, right in ends_of(record["between"]):
+        a = places(left, street, lines, where, record["coords"], right)
+        b = places(right, street, lines, where, record["coords"], left)
+        if not a or not b:
+            continue
+        ways = [(w[0], tuple(w[1]), p, q) for p in a for q in b for w in [street.way(p[0], q[0])] if w]
+        if not ways:
+            continue
+        real = [w for w in ways if w[1]]
+        if not real:            # both ends come out at one corner, so it is a short piece somewhere near there
+            return set(), {i for i in street.ids for _, _, p, q in ways for _, spot, off in (p, q)
+                           if min(nearest(spot, xy)[0] for xy in street.segs[i]["xys"]) <= max(off, MEET_M)}
+        short = min(real)
+        sure, maybe = street.beside(short[1]), set()
+        for other in {w[1]: w for w in real}.values():     # a street met twice can mean either place: only what every reading shares is sure
+            if all(math.dist(p[1], q[1]) <= APART_M for p, q in zip(short[2:], other[2:])):
+                continue        # the same two corners, only from one carriageway to the other
+            also = street.beside(other[1])
+            for some in (sure - also, also - sure):
+                if sum(street.segs[i]["len"] for i in some) > APART_M:
+                    maybe |= some
+        for _, spot, off in (short[2], short[3]):
+            for i in street.ids:
+                if off and nearest(spot, max(street.segs[i]["xys"], key=len))[0] <= off:
+                    maybe.add(i)               # the end is only roughly known
+                    continue
+                # a limit that begins half way along a segment
+                line = [nearest(spot, xy) for xy in street.segs[i]["xys"]]
+                d, t = min(line)
+                if d <= BESIDE_M and MEET_M < t * street.segs[i]["len"] < street.segs[i]["len"] - MEET_M:
+                    maybe.add(i)
+        return sure - maybe, maybe
+    return None
+
+
+def spans(actions):
+    """[(first day, last day)] a record was in force, from its "Added" and "Repealed" dates.
+    Not added since 2013 (the by-law data's history starts then) means in force from before."""
+    out, since, first = [], DAY.min, True
+    for day, what in sorted(actions, key=lambda x: (x[0], x[1] == "Added")):
+        if what == "Added":
+            if since is None or first:
+                since = day
+        else:
+            if since is None:   # repealed twice and not added in between: the later by-law corrects the first
+                since = out.pop()[0]
+            out.append((since, day - datetime.timedelta(days=1)))
+            since = None
+        first = False
+    if since is not None:
+        out.append((since, DAY.max))
+    return out
+
+
+def read_records(path):
+    """The speed limit records: [{street, between, limit, spans, coords, text}]."""
+    with open(path, encoding="utf-8") as fh:
+        raw = json.load(fh)
+    out = []
+    for r in raw:
+        table = {x.get("key"): x.get("value") for x in r.get("tableData") or []}
+        if not table.get("Highway") or BRANCH.search(table["Highway"]):
+            continue            # the schedule of limits on bridges; a side branch, ramp or turning lane
+        limit = re.fullmatch(r"\s*(\d{2,3})\s*", str(table.get("Speed Limit (km/h)")))
+        actions = [(DAY.fromisoformat(x["regulationEffective"]), x["regulationAction"]) for x in r.get("regulationActions") or []]
+        if any(what not in ("Added", "Repealed") for _, what in actions):
+            raise ValueError(f"unknown action in the by-law data: {actions}")
+        coords = [((key(g.get("from") or ""), key(g.get("to") or "")), ravines.xy(float(g["lat"]), float(g["lon"])))
+                  for g in r.get("geoData") or [] if g.get("lat") and g.get("lon")]
+        name, between = " ".join(table["Highway"].split()), " ".join((table.get("Between") or "").split())
+        name, between = BY_HAND.get((name, between), (name, between))
+        out.append({"street": name, "between": between, "limit": int(limit.group(1)) if limit else None,
+                    "spans": spans(actions), "coords": coords,
+                    "text": f"{table['Highway']} between {table.get('Between')}: {table.get('Speed Limit (km/h)')}"})
+    return out
+
+
+def timeline(laid):
+    """[(first day, limit or None for unclear)] from START to END, from the (record, sure) laid on a segment."""
+    days = {START}
+    for rec, _ in laid:
+        for a, b in rec["spans"]:
+            days |= {d for d in (a, b if b == DAY.max else b + datetime.timedelta(days=1)) if START < d <= END}
+    out = []
+    for d in sorted(days):
+        there = [(rec["limit"], sure) for rec, sure in laid if any(a <= d <= b for a, b in rec["spans"])]
+        sure = {v for v, s in there if s}
+        may = {v for v, s in there if not s} - sure
+        if not sure:
+            sure = {GENERAL}
+        now = None if len(sure) > 1 or may - sure or None in sure else sure.pop()
+        if not out or out[-1][1] != now:
+            out.append((d, now))
+    return out
+
+
+def on(line, day):
+    return [v for d, v in line if d <= day][-1]
+
+
+def status(line):
+    """What became of the limit (see the top of this file)."""
+    def seen(a, b):
+        return {on(line, a)} | {v for d, v in line if a <= d <= b}
+    one_day = datetime.timedelta(days=1)
+    ever = seen(START, END)
+    if None in ever:
+        return "unclear"
+    if len(ever) == 1:
+        return "unchanged"
+    if seen(START, FROM - one_day) == {60} and seen(TO + one_day, END) == {50}:
+        return "changed"
+    if seen(START, WAVE1[0] - one_day) == {60} and seen(WAVE1[1] + one_day, END) == {50}:
+        return "first"
+    return "other"
+
+
+def main(argv):
+    args = argv[1:]
+    listing = "--list" in args
+    args = [a for a in args if a != "--list"]
+    if len(args) > 1 or any(a.startswith("-") for a in args):
+        print(__doc__, file=sys.stderr)
+        return 1
+    data = args[0] if args else os.path.join(HERE, "..", "data")
+    try:
+        segs, lines, where = read_network(os.path.join(data, "raw", "centreline.csv"))
+        records = read_records(os.path.join(data, "raw", "speed_limits.json"))
+    except (OSError, ValueError, KeyError, TypeError, csv.Error) as e:
+        print(f"could not read the inputs: {e} (run tools/fetch first)", file=sys.stderr)
+        return 1
+    named = collections.defaultdict(list)
+    for i, s in segs.items():
+        named[s["key"]].append(i)
+    wanted = {k for k, ids in named.items() if any(segs[i]["kind"] in ARTERIAL for i in ids)}
+    street = {k: Street(sorted(named[k]), segs, where) for k in wanted}
+    laid, lost, used = collections.defaultdict(list), [], 0
+    for rec in records:
+        k = key(rec["street"])
+        k = RENAMED.get(k, k)
+        if k not in wanted or not any(a <= END and b >= START for a, b in rec["spans"]):
+            continue
+        used += 1
+        got = cover(rec, street[k], lines, where)
+        if got is None:
+            lost.append(rec)
+            # nothing is known about where on this street it applies
+            for i in named[k]:
+                laid[i].append((rec, False))
+            continue
+        for sure, ids in ((True, got[0]), (False, got[1])):
+            for i in ids:
+                laid[i].append((rec, sure))
+    rows = []
+    for i, s in segs.items():
+        if s["kind"] not in ARTERIAL:
+            continue
+        line = timeline(laid.get(i, []))
+        b, a = on(line, FROM - datetime.timedelta(days=1)), on(line, TO + datetime.timedelta(days=1))
+        rows.append({"id": i, "street": s["short"], "road_class": s["kind"].lower(), "length_m": round(s["len"], 1), "status": status(line),
+                     "before": "" if b is None else b, "after": "" if a is None else a,
+                     "history": " ".join(f"{d}:{'?' if v is None else v}" for d, v in line)})
+    rows.sort(key=lambda r: (r["street"], r["id"]))
+    out = os.path.join(data, "limits.csv")
+    with open(out + ".part", "w", newline="", encoding="utf-8") as fh:
+        w = csv.DictWriter(fh, OUT, lineterminator="\n")
+        w.writeheader()
+        w.writerows(rows)
+    os.replace(out + ".part", out)
+
+    print(f"{used} speed limit records on streets with an arterial part; in {len(lost)} an end could not be found")
+    if listing:
+        for rec in lost:
+            print("  not found:", rec["text"])
+    print(f"{'km of arterial road':28}" + "".join(f"{c:>18}" for c in ("major arterial", "minor arterial")))
+    for st in ("changed", "first", "unchanged", "other", "unclear"):
+        km = [sum(r["length_m"] for r in rows if r["status"] == st and r["road_class"] == c) / 1000 for c in ("major arterial", "minor arterial")]
+        print(f"  {st:26}" + "".join(f"{v:18.1f}" for v in km))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))
