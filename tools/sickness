@@ -1,0 +1,547 @@
+#!/usr/bin/env python3
+"""Do deaths on big roads rise and fall with the waves of sickness, or are they something else?
+
+Usage: python3 -I tools/sickness [--reveal] [--by ward|area] [--boot N] [--days N] [--from YEAR] [--to YEAR] [data_dir]
+       (defaults: by ward, 2000 resamples, 3 days, 2013, 2026, data)
+Reads  data/dead_animals.csv and data/sick_animals.csv (tools/extract), data/places.csv
+       (tools/places), data/ravines.csv (tools/ravines: road class and the city's class)
+
+The plan was fixed before any result was seen (FINDINGS.md, 2026-12-22), and so was its one
+change: by ward and with 2026, because by area or up to 2025 the checks said that the data
+can't answer. To keep it that way, the tool prints those checks, and the answer only with
+--reveal. If a check fails it stops, as the plan says.
+
+The thermometer. Requests about sick or injured wildlife at addresses, by area and month. The
+city's raccoons get distemper in waves, and these requests rise with them. Those at
+intersections are left out: many of those animals will have been hit.
+
+What should follow it, or not:
+  address     wildlife reported dead at an address (each report counts)
+  arterial, collector, local
+              events at intersections of streets, as in tools/seasons: reports at one crossing
+              less than N days apart count once, and a divided road shares them
+  pets        domestic animals reported dead at an address: they don't catch the raccoons'
+              wave, so they show how much is only a matter of how eagerly people report
+  expressway  "Dead Animal On Expressway" requests (few)
+
+The number. For each group, deaths in an area and month are Poisson with mean
+    (a level for this area in this month of the year) x (a level for this very month,
+    the same in all areas) x (sick reports + 1/2) to the power b
+so b says how strongly deaths follow sickness: 0 not at all, 1 in step. The second level takes
+out whatever happens to the whole city at once. What is left is whether deaths rise more
+where sickness rises more. The answer is r = b of the group / b at addresses. Things that
+blur the thermometer lower both alike and cancel out.
+
+The interval. Whole years are drawn again with replacement, the same ones for both groups.
+With so few years that comes out too narrow (it gave a false alarm in 9% of the pretended data
+sets instead of 5%), so it is widened by the usual correction for few groups: see stretch().
+"""
+import collections, csv, datetime, importlib.machinery, importlib.util, math, os, random, statistics, sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)  # -I leaves the script's folder off the path
+sys.dont_write_bytecode = True
+from lib import STREETS, crossing_events, spread  # noqa: E402
+
+
+def load(name):
+    loader = importlib.machinery.SourceFileLoader(name, os.path.join(HERE, name))
+    module = importlib.util.module_from_spec(importlib.util.spec_from_loader(name, loader))
+    loader.exec_module(module)
+    return module
+
+
+STREET_GROUPS = load("seasons").STREET_GROUPS
+# The wards by name, in the four areas of the community councils. Reports up to 2017 name 44
+# other wards, mostly two to a name; a name went to the area where the ward of that name (or
+# most of its land) is now.
+AREAS = {
+    "Etobicoke York": ("Etobicoke North", "Etobicoke Centre", "Etobicoke-Lakeshore", "York South-Weston", "York West",
+                       "Humber River-Black Creek"),
+    "North York": ("York Centre", "Eglinton-Lawrence", "Don Valley West", "Don Valley East", "Don Valley North", "Willowdale"),
+    "Toronto and East York": ("Parkdale-High Park", "Davenport", "Spadina-Fort York", "University-Rosedale", "Trinity-Spadina",
+                              "St. Paul's", "Toronto-St. Paul's", "Toronto Centre", "Toronto Centre-Rosedale", "Toronto-Danforth",
+                              "Beaches-East York"),
+    "Scarborough": ("Scarborough Southwest", "Scarborough Centre", "Scarborough-Agincourt", "Scarborough North",
+                    "Scarborough-Guildwood", "Scarborough-Rouge Park", "Scarborough East", "Scarborough-Rouge River"),
+}
+AREA_OF = {ward: area for area, wards in AREAS.items() for ward in wards}
+STREET = ("arterial", "collector", "local")
+SEED = 20261222          # fixed, so the intervals come out the same every run
+CHECKS = 200             # how many pretended and made-up data sets the checks use
+CHECKS_AT_0 = 1000       # and how many made-up ones with a true r of 0, which decide whether to go on
+CHECK_BOOT = 200         # resamples for the interval of each of those
+KNOWN = (0.0, 0.25, 0.5, 0.75, 1.0)
+HALF = 0.5
+OFTEN = 0.8              # a true r of 0 must be put below a half this often, or the data can't answer
+Z = 1.959964             # a normal distribution has 95% within this many standard deviations
+LEAST_YEARS = 5          # with fewer, too many draws consist of one year repeated
+MAX_LOST = 0.02          # more reports than this without a known ward, and something has changed in the files
+REDRAWN = 2018           # the first year whose reports name the 25 new wards
+
+
+def area_of(ward, year=None):
+    """The area of a ward as the reports name it: "Davenport (09)". None if it isn't known."""
+    return AREA_OF.get(ward.partition(" (")[0].strip())
+
+
+def ward_of(ward, year):
+    """The ward itself, old and new kept apart: "Etobicoke North (01)" is on both maps, but not the same."""
+    return (ward, "new" if year >= REDRAWN else "old") if area_of(ward) else None
+
+
+UNITS = {"area": area_of, "ward": ward_of}
+
+
+# ---- the model
+
+def index(rows):
+    """Prepare [(keys, x, y)] for slope(): each key of a row has a level of its own. Keys are
+    numbered, x is centred."""
+    factors = []
+    for column in zip(*(r[0] for r in rows)):
+        number = {}
+        factors.append(([number.setdefault(k, len(number)) for k in column], len(number)))
+    mean = statistics.fmean(r[1] for r in rows) if rows else 0.0
+    return factors, [r[1] - mean for r in rows], [float(r[2]) for r in rows]
+
+
+def sums(keys, values, n):
+    out = [0.0] * n
+    for k, v in zip(keys, values):
+        out[k] += v
+    return out
+
+
+def fit_levels(factors, means, ys):
+    """Scale the expected counts level by level until every level's total is what was counted.
+    None if that doesn't settle."""
+    totals = [sums(keys, ys, n) for keys, n in factors]
+    for _ in range(1000):
+        change = 0.0
+        for (keys, n), total in zip(factors, totals):
+            scale = [t / g if g > 0 else 1.0 for t, g in zip(total, sums(keys, means, n))]
+            means = [m * scale[k] for m, k in zip(means, keys)]
+            change = max(change, max((abs(s - 1) for s in scale if s > 0), default=0.0))
+        if change < 1e-6:
+            return means
+    return None
+
+
+def left_over(factors, xs, weights):
+    """What is left of xs after taking out every level's weighted mean. None if that doesn't settle."""
+    heavy = [sums(keys, weights, n) for keys, n in factors]
+    for _ in range(1000):
+        change = 0.0
+        for (keys, n), weight in zip(factors, heavy):
+            mean = [s / w if w > 0 else 0.0 for s, w in zip(sums(keys, [w * x for w, x in zip(weights, xs)], n), weight)]
+            xs = [x - mean[k] for x, k in zip(xs, keys)]
+            change = max(change, max(map(abs, mean), default=0.0))
+        if change < 1e-6:
+            return xs
+    return None
+
+
+def slope(table, start=0.0):
+    """b, by maximum likelihood (Newton's method), or not a number if the data can't tell."""
+    factors, xs, ys = table
+    b, means = start, [math.exp(start * x) for x in xs]
+    for _ in range(100):
+        means = fit_levels(factors, means, ys)
+        rest = left_over(factors, xs, means) if means is not None else None
+        if rest is None:
+            return math.nan
+        information = sum(m * r * r for m, r in zip(means, rest))
+        if information < 1e-6:
+            return math.nan
+        step = sum((y - m) * r for y, m, r in zip(ys, means, rest)) / information
+        step = max(-1.0, min(1.0, step))
+        b += step
+        if abs(step) < 1e-3:      # each step squares the error, so what is left is about 1e-6
+            return b
+        means = [m * math.exp(step * x) for m, x in zip(means, xs)]
+    return math.nan
+
+
+# ---- the data
+
+class Panel:
+    """Sick reports and deaths by unit (area or ward), year and month."""
+
+    def __init__(self, sick, deaths, months):
+        self.sick = sick          # {(unit, year, month): reports}
+        self.deaths = deaths      # {group: {(unit, year, month): events}}
+        first, last = {}, {}      # a ward exists from its first report to its last
+        for u, y, m in [*sick, *(k for d in deaths.values() for k in d)]:
+            first[u] = min(first.get(u, (y, m)), (y, m))
+            last[u] = max(last.get(u, (y, m)), (y, m))
+        self.cells = collections.defaultdict(list)            # {year: [(unit, month), ...]}
+        for y, m in sorted(months):
+            for u in sorted(first):
+                if first[u] <= (y, m) <= last[u]:
+                    self.cells[y].append((u, m))
+        self.years = sorted(self.cells)
+
+    def smoothed(self):
+        """The same with the thermometer reading the mean of a month and the one before it. A
+        month whose unit has none before it is left out."""
+        there = {(u, y, m) for y, cells in self.cells.items() for u, m in cells}
+        before = {(u, y, m): (u, y, m - 1) if m > 1 else (u, y - 1, 12) for u, y, m in there}
+        out = Panel({}, self.deaths, set())
+        out.sick = {k: (self.sick.get(k, 0) + self.sick.get(b, 0)) / 2 for k, b in before.items() if b in there}
+        for u, y, m in sorted(out.sick, key=lambda k: (k[1], k[2], k[0])):
+            out.cells[y].append((u, m))
+        out.years = sorted(out.cells)
+        return out
+
+    def x(self, unit, year, month):
+        return math.log(self.sick.get((unit, year, month), 0) + 0.5)
+
+    def rows(self, counts, years, sick_from=None, drift=False):
+        """[(levels: unit and month of the year, month; x; events)] for these years, which may repeat.
+        sick_from: {year: the year whose sickness it is given instead of its own}.
+        drift: also a level for each unit in each year, so that only waves within a year count."""
+        out = []
+        # A year drawn twice counts double: that is the same as two copies of it, because the
+        # copies would get the same levels.
+        for y, copies in collections.Counter(years).items():
+            other = sick_from[y] if sick_from else y
+            there = set(self.cells[other]) if sick_from else None
+            for u, m in self.cells[y]:
+                if there is None or (u, m) in there:
+                    keys = ((u, m), (y, m), (u, y)) if drift else ((u, m), (y, m))
+                    out.append((keys, self.x(u, other, m), copies * counts.get((u, y, m), 0.0)))
+        return out
+
+    def slope(self, counts, years=None, sick_from=None, start=0.0, drift=False):
+        return slope(index(self.rows(counts, self.years if years is None else years, sick_from, drift)), start)
+
+
+def month_of(stamp):
+    return int(stamp[:4]), int(stamp[5:7])
+
+
+def read_reports(path, first, last):
+    """Rows of a table of tools/extract from these years. Its dates are checked, not trusted."""
+    with open(path, newline="", encoding="utf-8") as fh:
+        for r in csv.DictReader(fh):
+            when = datetime.datetime.strptime(r["created"], "%Y-%m-%d %H:%M:%S")
+            if first <= when.year <= last:
+                r["when"] = when
+                yield r
+
+
+def panel(dead, sick, places, listed, days, unit_of):
+    """(Panel, share of the reports whose ward isn't known). unit_of(ward, year): the unit."""
+    heat, deaths = collections.Counter(), {g: collections.Counter() for g in ("address", "pets", "expressway", *STREET, "major arterial")}
+    corner = []
+    seen, lost = [collections.Counter() for _ in range(3)], 0
+    for r in sick:
+        if r["kind"] == "wildlife" and r["place"] == "postal":
+            unit = unit_of(r["ward"], r["when"].year)
+            lost += unit is None
+            seen[0][month_of(r["created"])] += 1
+            if unit is not None:
+                heat[(unit, *month_of(r["created"]))] += 1
+    for r in dead:
+        key = {("wildlife", "postal"): "address", ("domestic", "postal"): "pets", ("wildlife", "intersection"): "corner"}.get(
+            (r["kind"], r["place"]), "expressway" if r["kind"] == "expressway" else None)
+        if key is None:
+            continue
+        unit = unit_of(r["ward"], r["when"].year)
+        if key in ("address", "corner"):
+            lost += unit is None
+            seen[1 if key == "address" else 2][month_of(r["created"])] += 1
+        if key == "corner":
+            corner.append(((r["street_a"], r["street_b"]), r["when"], unit))
+        elif unit is not None:
+            deaths[key][(unit, *month_of(r["created"]))] += 1
+    # a month without any report of one of the kinds is missing from the city's file
+    months = set(seen[0]) & set(seen[1]) & set(seen[2])
+    compared = {i for i, r in listed.items() if r["city_class"] in STREETS and r["road_class"] in STREET_GROUPS}
+    # As in tools/seasons, only reports in the months that count are merged into events. A crossing
+    # can lie between two wards: an event goes with the ward that its first report names.
+    corner = [c for c in corner if (c[1].year, c[1].month) in months]
+    at, _ = crossing_events([(pair, when) for pair, when, _ in corner], places, days, compared)
+    named = {(ident, when): unit for pair, when, unit in corner for ident in places[pair]["ids"].split()}
+    for ident, got in at.items():
+        cls = listed[ident]["road_class"]
+        for t, share in got:
+            if named[(ident, t)] is not None:
+                for group in (STREET_GROUPS[cls], *([cls] if cls == "major arterial" else [])):
+                    deaths[group][(named[(ident, t)], t.year, t.month)] += share
+    inside = lambda counts: {k: v for k, v in counts.items() if k[1:] in months}
+    total = sum(sum(s.values()) for s in seen)
+    return Panel(inside(heat), {g: inside(c) for g, c in deaths.items()}, months), lost / total if total else 0.0
+
+
+# ---- intervals and checks
+
+def stretch(years, maps=1):
+    """How much wider the interval must be because only this many years were drawn from: Student's
+    t instead of the normal distribution, and the square root of n / (n - 1). With two maps of
+    wards the years before and after are two sets with levels of their own: n - 2."""
+    free = years - maps
+    if free < 1:
+        return math.inf
+    t = (Z + (Z ** 3 + Z) / (4 * free) + (5 * Z ** 5 + 16 * Z ** 3 + 3 * Z) / (96 * free ** 2)
+         + (3 * Z ** 7 + 19 * Z ** 5 + 17 * Z ** 3 - 15 * Z) / (384 * free ** 3))
+    return t / Z * math.sqrt(years / free)
+
+
+def interval(value, again, years, maps=1):
+    """95% interval: the middle 95% of the values worked out again, stretched away from the value.
+    A value that couldn't be worked out could have been anything, so it counts at both ends."""
+    wider = stretch(years, maps)
+    if math.isnan(value) or not again or wider == math.inf:
+        return math.nan, math.nan
+    last = len(again) - 1
+    low = sorted(-math.inf if math.isnan(v) else v for v in again)[int(0.025 * last)]
+    high = sorted(math.inf if math.isnan(v) else v for v in again)[math.ceil(0.975 * last)]
+    return value - wider * (value - low), value + wider * (high - value)
+
+
+def over(a, b):
+    """a / b; if b isn't above 0, r says nothing: not a number."""
+    return a / b if b > 0 else math.nan
+
+
+def draws(years, n, rng):
+    return [rng.choices(years, k=len(years)) for _ in range(n)]
+
+
+def verdict(low, high):
+    if math.isnan(low) or math.isnan(high):
+        return "can't tell: too few data"
+    if high < HALF:
+        return "at most half of the reported deaths there belong to the waves of sickness"
+    if low > HALF:
+        return "a large part of the reported deaths there may belong to the waves of sickness"
+    return "can't tell"
+
+
+def maps(p, years=None):
+    """The years in groups that have the same units (the wards were redrawn)."""
+    alike = collections.defaultdict(list)
+    for y in p.years if years is None else years:
+        alike[frozenset(u for u, _ in p.cells[y])].append(y)
+    return list(alike.values())
+
+
+def untied(p, counts):
+    """The events with their real tie to sickness taken out: each divided by what the fitted b makes
+    of its month's sickness. The checks use only these, so they don't give the answer away: had
+    the events followed sickness more, or less, that would have been taken out again (all but
+    a trace: see the test)."""
+    for _ in range(20):
+        b = p.slope(counts)
+        if math.isnan(b):
+            return {}
+        if abs(b) < 1e-5:
+            break
+        # once isn't quite enough: dividing the counts also shifts how much each of them weighs
+        counts = {k: n * math.exp(-b * p.x(*k)) for k, n in counts.items()}
+    return counts
+
+
+def partners(p, rng):
+    """The years in random order, for each year one: {year of the events: year of the sickness}.
+    Only years with the same units change places; one that is alone in that stays out."""
+    out = {}
+    for years in maps(p):
+        if len(years) < 2:
+            continue
+        out.update(zip(years, rng.sample(years, len(years))))
+    return out
+
+
+def false_alarms(p, counts):
+    """(share of the pretended data sets, with no tie to sickness, whose 95% interval of b leaves
+    out 0; how many there were)"""
+    counts, eras = untied(p, counts), len(maps(p, partners(p, random.Random(SEED))))
+
+    def one(k):
+        rng = random.Random(f"{SEED} pretended {k}")
+        pair = partners(p, rng)
+        years = sorted(pair)
+        b = p.slope(counts, years, pair)
+        low, high = interval(b, [p.slope(counts, d, pair, b) for d in draws(years, CHECK_BOOT, rng)] if not math.isnan(b) else [],
+                             len(years), eras)
+        return None if math.isnan(low) else not low <= 0 <= high
+    got = [g for g in spread(one, range(CHECKS)) if g is not None]
+    return sum(got) / len(got) if got else math.nan, len(got)
+
+
+def made_up(p, counts, address):
+    """{true r: (median r found, share with the interval below a half, share above a half)}
+    for made-up events that follow sickness with a known r. They are the group's real events,
+    with all their scatter and their runs of busy months, but without their real tie to sickness
+    and moved to another year; then each is multiplied by what that r would make of that year's
+    sickness. address: the deaths at addresses, for comparison."""
+    counts = untied(p, counts)
+    years = sorted(partners(p, random.Random(SEED)))              # the same whatever the order
+    b_address, eras = p.slope(address, years), len(maps(p, years))
+    some = draws(years, CHECK_BOOT, random.Random(SEED))
+    refs = spread(lambda d: p.slope(address, d, None, b_address), some) if not math.isnan(b_address) else []
+
+    def one(job):
+        true, k = job
+        pair = partners(p, random.Random(f"{SEED} made up {k}"))
+        back = {b: a for a, b in pair.items()}
+        fake = {(u, y, m): n * (p.sick.get((u, pair[y], m), 0) + 0.5) ** (true * b_address) for (u, y, m), n in counts.items() if y in pair}
+        b = p.slope(fake, years, pair)
+        if math.isnan(b):
+            return true, None
+        again = [over(p.slope(fake, [back[y] for y in d], pair, b), ref) for d, ref in zip(some, refs)]
+        low, high = interval(over(b, b_address), again, len(years), eras)
+        return true, (over(b, b_address), high < HALF, low > HALF)
+    out = {}
+    many = {r: CHECKS_AT_0 if r == 0 else CHECKS for r in KNOWN}
+    got = spread(one, [(r, k) for r in KNOWN for k in range(many[r])]) if refs else []
+    for true in KNOWN:
+        mine = [g for r, g in got if r == true and g is not None]
+        out[true] = ((statistics.median(g[0] for g in mine), sum(g[1] for g in mine) / many[true], sum(g[2] for g in mine) / many[true])
+                     if mine else (math.nan, 0.0, 0.0))
+    return out
+
+
+class Follow:
+    """b of the groups of one panel, with the same draws of years for all of them."""
+
+    def __init__(self, p, boot, drift=False):
+        self.p, self.boot, self.drift = p, boot, drift
+        self.years = draws(p.years, boot, random.Random(SEED))
+        self.kept = {}
+
+    def group(self, name):
+        if name not in self.kept:
+            counts = self.p.deaths[name]
+            b = self.p.slope(counts, drift=self.drift)
+            again = [] if math.isnan(b) else spread(lambda d: self.p.slope(counts, d, None, b, self.drift), self.years)
+            self.kept[name] = (b, again)
+        return self.kept[name]
+
+    def b(self, name):
+        b, again = self.group(name)
+        return b, *interval(b, again, len(self.p.years), len(maps(self.p)))
+
+    def r(self, name):
+        (b, again), (ref, refs) = self.group(name), self.group("address")
+        return over(b, ref), *interval(over(b, ref), [over(x, y) for x, y in zip(again, refs)], len(self.p.years), len(maps(self.p)))
+
+
+def check(run, where):
+    """Steps 1 to 3 of the plan. Returns (does the thermometer work, could the answer be seen)."""
+    print(f"\n1. Does the thermometer work? How strongly deaths follow sickness, by {where} (b: 0 not at all, 1 in step)")
+    b_address, b_pets = run.b("address"), run.b("pets")
+    for label, (b, low, high) in (("wildlife at addresses", b_address), ("pets at addresses (should be near 0)", b_pets)):
+        print(f"  {label:40s} b {b:5.2f}   95% interval {low:.2f} to {high:.2f}")
+    works = b_address[1] > 0 and b_pets[0] <= HALF * b_address[0]      # false if either isn't a number
+    print("  it works" if works else "  it doesn't")
+    if not works:
+        return False, False
+    counts = run.p.deaths["arterial"]
+    print(f"\n2. False alarms: arterial events without their tie to sickness and with the years mixed, {CHECKS} times")
+    share, n = false_alarms(run.p, counts)
+    print(f"  the 95% interval of b left out 0 in {share:.1%} of {n} (should be about 5%)")
+    print(f"\n3. What could be seen: made-up arterial events with a known r, {CHECKS} times each ({CHECKS_AT_0} for r = 0)")
+    print("  true r   found (median)   interval all below 0.5   all above 0.5")
+    seen = made_up(run.p, counts, run.p.deaths["address"])
+    for true, (middle, below, above) in seen.items():
+        print(f"  {true:6.2f}   {middle:14.2f}   {below:22.1%}   {above:13.1%}")
+    return True, seen[0.0][1] >= OFTEN
+
+
+def main(argv):
+    opts, args, data, reveal = {"--boot": 2000, "--days": 3.0, "--from": 2013, "--to": 2026, "--by": "ward"}, argv[1:], None, False
+    while args:
+        a = args.pop(0)
+        if a == "--reveal":
+            reveal = True
+        elif a in opts:
+            try:
+                opts[a] = type(opts[a])(args.pop(0))
+            except (IndexError, ValueError):
+                print(f"{a} needs a value", file=sys.stderr)
+                return 1
+        elif data is None and not a.startswith("-"):
+            data = a
+        else:
+            print(__doc__, file=sys.stderr)
+            return 1
+    boot, days, first, last, by = opts["--boot"], opts["--days"], opts["--from"], opts["--to"], opts["--by"]
+    if not (100 <= boot <= 100_000 and math.isfinite(days) and 0 <= days <= 365 and 2010 <= first <= last <= 2100 and by in UNITS):
+        print("--boot between 100 and 100000, --days between 0 and 365, years from 2010 on, --by ward or area", file=sys.stderr)
+        return 1
+    if data is None:
+        data = os.path.join(HERE, "..", "data")
+    try:
+        dead = list(read_reports(os.path.join(data, "dead_animals.csv"), first, last))
+        sick = list(read_reports(os.path.join(data, "sick_animals.csv"), first, last))
+        with open(os.path.join(data, "places.csv"), newline="", encoding="utf-8") as fh:
+            places = {(r["street_a"], r["street_b"]): r for r in csv.DictReader(fh)}
+        with open(os.path.join(data, "ravines.csv"), newline="", encoding="utf-8") as fh:
+            listed = {r["id"]: r for r in csv.DictReader(fh)}
+        by_area, lost = panel(dead, sick, places, listed, days, area_of)
+    except (OSError, ValueError, KeyError, csv.Error) as e:
+        print(f"could not read the inputs: {e} (run tools/fetch, tools/extract, tools/places and tools/ravines first)", file=sys.stderr)
+        return 1
+    if lost > MAX_LOST:
+        print(f"{lost:.1%} of the reports name a ward this tool doesn't know: AREAS needs a look", file=sys.stderr)
+        return 1
+    if len(by_area.years) < LEAST_YEARS:
+        print(f"nothing to compare: {first}-{last} has {len(by_area.years)} years with reports of every kind, and it takes {LEAST_YEARS}",
+              file=sys.stderr)
+        return 1
+
+    print(f"sick or injured wildlife reported at addresses, {first}-{last} ({lost:.2%} of all reports left out: ward unknown)")
+    print(f"  {'':6s}" + "".join(f"{a:>24s}" for a in AREAS))
+    for y in by_area.years:
+        n = len({m for _, m in by_area.cells[y]})
+        print(f"  {y}  " + "".join(f"{sum(v for k, v in by_area.sick.items() if k[:2] == (a, y)):24d}" for a in AREAS)
+              + (f"   ({n} months)" if n < 12 else ""))
+
+    unit_of = UNITS[by]
+    p = by_area if by == "area" else panel(dead, sick, places, listed, days, unit_of)[0]
+    main_run = Follow(p, boot)
+    works, enough = check(main_run, by)
+    if not works:
+        print("\n  can't tell: the thermometer doesn't work, and the plan says to stop here")
+        return 0
+    if not enough:
+        print(f"\n  can't tell: a true r of 0 is recognised less than {OFTEN:.0%} of the time, and the plan says to stop here")
+        return 0
+
+    print("\n4. The answer")
+    if not reveal:
+        print("  hidden (--reveal shows it)")
+        return 0
+
+    def show(label, result):
+        r, low, high = result
+        print(f"  {label:62s} {r:5.2f}   {low:.2f} to {high:.2f}")
+
+    print(f"  {'r: follows sickness this much, compared with addresses':62s}     r   95% interval")
+    result = main_run.r("arterial")
+    show(f"MAIN: intersections of arterial roads, by {by}", result)
+    show("intersections of major arterials only", main_run.r("major arterial"))
+    show("intersections of collector streets", main_run.r("collector"))
+    show("intersections of local streets", main_run.r("local"))
+    show("expressways", main_run.r("expressway"))
+    show("pets at addresses", main_run.r("pets"))
+    if by == "ward":
+        areas = Follow(by_area, boot)
+        show("arterial, by area", areas.r("arterial"))
+        show("local, by area", areas.r("local"))
+    show(f"arterial, with a level for each {by} in each year", Follow(p, boot, drift=True).r("arterial"))
+    open_only = [[r for r in rows if r["status"].lower() != "cancelled"] for rows in (dead, sick)]
+    show("arterial, without cancelled requests", Follow(panel(*open_only, places, listed, days, unit_of)[0], boot).r("arterial"))
+    show("arterial, sickness of this month and the last", Follow(p.smoothed(), boot).r("arterial"))
+    print("\n  b: " + ", ".join(f"{g} {main_run.b(g)[0]:.2f} ({main_run.b(g)[1]:.2f} to {main_run.b(g)[2]:.2f})"
+                               for g in ("address", "arterial", "collector", "local", "expressway")))
+    print("\n  verdict, by the rule in the plan: " + verdict(*result[1:]))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

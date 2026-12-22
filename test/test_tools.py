@@ -15,9 +15,10 @@ def load(name):
     return mod
 
 
-extract, hotspots, places, mapper, fetch, ravines, traffic, shortlist, passages, seasons, stretches, pilot, limits, slower = (
+extract, hotspots, places, mapper, fetch, ravines, traffic, shortlist, passages, seasons, stretches, pilot, limits, slower, sickness = (
     load(n) for n in ("extract", "hotspots", "places", "map", "fetch", "ravines", "traffic", "shortlist", "passages", "seasons", "stretches", "pilot",
-                      "limits", "slower"))
+                      "limits", "slower", "sickness"))
+lib = sys.modules["lib"]  # the tools have put their folder on the path and loaded it
 HEAD = ",".join(extract.HEADER) + "\r\n"
 
 
@@ -87,6 +88,33 @@ class Extract(unittest.TestCase):
         self.assertEqual([r[0] for r in rows], ["2025-05-04 08:00:00"])
         self.assertEqual((stats["malformed"], stats["malformed_dead"]), (1, 1))
 
+    def test_sick_animals_have_their_own_kinds(self):
+        stats = new_stats()
+        rows = list(extract.rows_from(HEAD + "".join(
+            f"2025-05-01 08:00:00.0000000,Closed,M4L,,,Ward A,{t},MLS,TAS\r\n" for t in (
+                "INJUR/DIST WILDLIFE", "Injured - Wildlife", "INJUR/DIST DOMESTIC", "Injured - Domestic", "Cadaver - Wildlife",
+                "Unauthorized Tree Injury or Removal", "Disturbing/Injuring/Feeding Wildlife in a City Park", "Sick or Injured Raccoon")),
+            stats, extract.SICK_KINDS, extract.LOOKS_SICK))
+        self.assertEqual([r[1] for r in rows], ["wildlife", "wildlife", "domestic", "domestic"])
+        self.assertEqual(stats["unknown_types"], {"Sick or Injured Raccoon": 1})
+
+    def test_the_second_table(self):
+        with tempfile.TemporaryDirectory() as d:
+            raw = os.path.join(d, "raw")
+            os.mkdir(raw)
+            with zipfile.ZipFile(os.path.join(raw, "sr2025.zip"), "w") as z:
+                z.writestr("SR2025.csv", HEAD +
+                    "2025-03-01 10:00:00.0000000,Completed,M4L,,,Ward A,Pick up Dead Wildlife,MLS,TAS\r\n"
+                    "2025-03-02 10:00:00.0000000,Completed,M4L,,,Ward A,Injured - Wildlife,MLS,TAS\r\n")
+            out = os.path.join(d, "dead_animals.csv")
+            self.assertEqual(run(extract, raw, out)[0], 0)
+            for name, day in (("dead_animals.csv", "2025-03-01"), ("sick_animals.csv", "2025-03-02")):
+                with open(os.path.join(d, name), newline="", encoding="utf-8") as fh:
+                    got = list(csv.DictReader(fh))
+                self.assertEqual([r["created"][:10] for r in got], [day])
+            self.assertEqual(sorted(os.listdir(d)), ["dead_animals.csv", "raw", "sick_animals.csv"])
+            self.assertEqual(run(extract, raw, os.path.join(d, "sick_animals.csv"))[0], 1)  # the two would be one file
+
     def test_wrong_header(self):
         with self.assertRaises(ValueError):
             list(extract.rows_from("a,b,c\r\n1,2,3\r\n", new_stats()))
@@ -136,6 +164,7 @@ class Extract(unittest.TestCase):
                 fh.write("the complete table from last time")
             code, _, err = run(extract, raw, out)
             self.assertEqual(code, 1)
+            self.assertEqual(sorted(f for f in os.listdir(d) if f != "raw"), ["out.csv"])  # no half tables left behind
             self.assertIn("sr2014.zip: SKIPPED", err)
             self.assertIn("sr2015.zip: SKIPPED", err)
             self.assertIn("sr2016.zip: SKIPPED", err)
@@ -1811,6 +1840,303 @@ class Slower(unittest.TestCase):
             self.assertEqual(code, 1)
             self.assertIn("run tools/limits again", err)
             self.assertEqual(run(slower, os.path.join(d, "missing"))[0], 1)
+
+
+class Sickness(unittest.TestCase):
+    AREA_WARDS = ("Etobicoke Centre (02)", "Willowdale (18)", "Davenport (09)", "Scarborough North (23)")
+
+    def setUp(self):
+        self.old = sickness.CHECKS, sickness.CHECKS_AT_0, sickness.CHECK_BOOT, sickness.KNOWN
+        sickness.CHECKS, sickness.CHECKS_AT_0, sickness.CHECK_BOOT = 6, 6, 60     # with fewer, one draw of the same year five times would open the interval
+
+    def tearDown(self):
+        sickness.CHECKS, sickness.CHECKS_AT_0, sickness.CHECK_BOOT, sickness.KNOWN = self.old
+
+    @staticmethod
+    def heat(rng, years, units="ABCD"):
+        """Sick reports by unit, year and month, with waves that differ from unit to unit."""
+        return {(u, y, m): round(200 * math.exp(rng.gauss(0, 0.5))) for u in units for y in years for m in range(1, 13)}
+
+    def made(self, b, years=range(2013, 2021), noise=None, units="ABCD", scale=40):
+        """A panel whose deaths follow sickness with a known b, on top of an area's own calendar and city-wide months."""
+        rng = random.Random(5)
+        sick = self.heat(rng, years, units)
+        city = {(y, m): math.exp(rng.gauss(0, 0.6)) for y in years for m in range(1, 13)}
+        own = {(u, m): scale * math.exp(rng.gauss(0, 0.5)) for u in units for m in range(1, 13)}
+        dead = {(u, y, m): own[(u, m)] * city[(y, m)] * (s + 0.5) ** b / 200 ** b for (u, y, m), s in sick.items()}
+        if noise:
+            dead = {k: max(0, round(noise.gauss(v, math.sqrt(v)))) for k, v in dead.items()}
+        return sickness.Panel(sick, {"address": dead, "arterial": dead}, set(city))
+
+    def test_area_of_a_ward(self):
+        self.assertEqual(sickness.area_of("Davenport (09)"), "Toronto and East York")
+        self.assertEqual(sickness.area_of("York West (07)"), "Etobicoke York")
+        self.assertEqual(sickness.area_of("St. Paul's (21)"), "Toronto and East York")
+        self.assertIsNone(sickness.area_of("Unknown"))
+        self.assertIsNone(sickness.area_of(""))
+        self.assertIsNone(sickness.ward_of("Unknown", 2020))
+        # on both maps, but not the same ward
+        self.assertNotEqual(sickness.ward_of("Etobicoke North (01)", 2017), sickness.ward_of("Etobicoke North (01)", 2018))
+        self.assertEqual(sickness.ward_of("Etobicoke North (01)", 2018), sickness.ward_of("Etobicoke North (01)", 2025))
+        self.assertEqual(sum(len(w) for w in sickness.AREAS.values()), len(sickness.AREA_OF))  # no ward in two areas
+
+    def test_slope_finds_a_known_answer(self):
+        for b in (-0.4, 0.0, 0.3, 1.2):
+            p = self.made(b)
+            self.assertAlmostEqual(p.slope(p.deaths["address"]), b, places=5)
+            self.assertAlmostEqual(p.slope(p.deaths["address"], [2013, 2015, 2015, 2019]), b, places=5)
+            self.assertAlmostEqual(p.slope(p.deaths["address"], drift=True), b, places=5)
+        # a level of its own for each area in each year (or each copy of a year) is taken out by drift
+        p = self.made(0.3)
+        rng = random.Random(9)
+        moved = {(u, y): math.exp(rng.gauss(0, 1)) for u in "ABCD" for y in p.years}
+        dead = {(u, y, m): v * moved[(u, y)] for (u, y, m), v in p.deaths["address"].items()}
+        self.assertAlmostEqual(p.slope(dead, drift=True), 0.3, places=5)
+        self.assertAlmostEqual(p.slope(dead, [2014, 2014, 2016, 2017], drift=True), 0.3, places=5)
+        self.assertGreater(abs(p.slope(dead) - 0.3), 0.01)
+
+    def test_a_year_drawn_twice_is_two_copies_of_it(self):
+        p = self.made(0.3, noise=random.Random(2), years=range(2013, 2018))
+        # the same years under other names, so that the copies are told apart
+        name = {2013: 2013, 2014: 2014, 3013: 2013, 2016: 2016}
+        sick = {(u, y, m): p.sick[(u, name[y], m)] for u in "ABCD" for y in name for m in range(1, 13)}
+        dead = {(u, y, m): p.deaths["address"][(u, name[y], m)] for u in "ABCD" for y in name for m in range(1, 13)}
+        copies = sickness.Panel(sick, {}, {(y, m) for y in name for m in range(1, 13)})
+        for drift in (False, True):
+            self.assertAlmostEqual(p.slope(p.deaths["address"], [2013, 2014, 2013, 2016], drift=drift), copies.slope(dead, drift=drift), places=5)
+
+    def test_slope_with_counts(self):
+        p = self.made(0.5, noise=random.Random(1), scale=80)
+        self.assertAlmostEqual(p.slope(p.deaths["address"]), 0.5, delta=0.08)
+
+    def test_what_the_whole_city_shares_says_nothing(self):
+        # sickness doubles everywhere in some months and so do deaths: no area differs from another
+        years, sick, dead = range(2013, 2017), {}, {}
+        for y in years:
+            for m in range(1, 13):
+                wave = 2 if (y + m) % 3 == 0 else 1
+                for k, u in enumerate("ABCD"):
+                    sick[(u, y, m)] = 100 * wave - 0.5
+                    dead[(u, y, m)] = 30 * wave * (k + 1)
+        p = sickness.Panel(sick, {}, {(y, m) for y in years for m in range(1, 13)})
+        self.assertTrue(math.isnan(p.slope(dead)))
+
+    def test_slope_with_nothing_to_go_by(self):
+        self.assertTrue(math.isnan(sickness.slope(sickness.index([]))))
+        p = self.made(0.3)
+        self.assertTrue(math.isnan(p.slope({})))
+        one = {k: v for k, v in p.deaths["address"].items() if k[0] == "A"}      # deaths in one area only: nothing to compare
+        self.assertTrue(math.isnan(p.slope(one)))
+
+    def test_levels_match_the_totals(self):
+        factors, ys = [([0, 0, 1, 1, 2, 2], 3), ([0, 1, 0, 1, 0, 1], 2)], [3.0, 5.0, 2.0, 0.0, 0.0, 0.0]
+        got = sickness.fit_levels(factors, [1.0, 2.0, 1.0, 1.0, 1.0, 3.0], ys)
+        self.assertAlmostEqual(got[0] + got[1], 8)
+        self.assertAlmostEqual(got[1] + got[3] + got[5], 5)
+        self.assertEqual(got[4:], [0, 0])
+
+    def test_a_ward_exists_from_its_first_report_to_its_last(self):
+        months = {(y, m) for y in (2017, 2018, 2019) for m in range(1, 13)}
+        p = sickness.Panel({("old", 2017, 1): 3, ("new", 2018, 12): 2}, {"address": {("old", 2018, 11): 1, ("new", 2019, 12): 4}}, months)
+        self.assertEqual(p.cells[2018], [("old", m) for m in range(1, 12)] + [("new", 12)])
+        self.assertEqual(p.cells[2019], [("new", m) for m in range(1, 13)])
+        self.assertAlmostEqual(p.x("old", 2017, 2), math.log(0.5))
+
+    def test_partners(self):
+        rng = random.Random(3)
+        p = self.made(0.3)
+        own = 0
+        for _ in range(400):
+            pair = sickness.partners(p, rng)
+            self.assertEqual((sorted(pair), sorted(pair.values())), (p.years, p.years))
+            own += sum(a == b for a, b in pair.items())
+        self.assertAlmostEqual(own / 400, 1, delta=0.2)      # one year in each order gets itself, as chance has it
+        months = {(y, m) for y in range(2016, 2021) for m in range(1, 13)}
+        wards = sickness.Panel({("old", 2016, 1): 1, ("new", 2018, 6): 1}, {"address": {("old", 2018, 5): 1, ("new", 2020, 12): 1}}, months)
+        for _ in range(20):
+            pair = sickness.partners(wards, rng)
+            self.assertEqual(sorted(pair), [2016, 2017, 2019, 2020])      # 2018 has both: alone, so left out
+            self.assertEqual({pair[2016], pair[2017]}, {2016, 2017})      # an old map never gets a new one
+
+    def test_the_checks_dont_give_the_answer_away(self):
+        # the same events, following sickness more or less strongly on top: the checks must hardly notice
+        p = self.made(0.6, noise=random.Random(6))
+        events, address = p.deaths["arterial"], p.deaths["address"]
+        plain = sickness.made_up(p, events, address), sickness.false_alarms(p, events)
+        for more in (-1.0, 0.5):
+            other = {k: n * math.exp(more * p.x(*k)) for k, n in events.items()}
+            seen, alarms = sickness.made_up(p, other, address), sickness.false_alarms(p, other)
+            self.assertAlmostEqual(alarms[0], plain[1][0], delta=0.2)            # of 6
+            for r in sickness.KNOWN:
+                self.assertAlmostEqual(seen[r][0], plain[0][r][0], delta=0.02)
+                self.assertAlmostEqual(seen[r][1], plain[0][r][1], delta=0.2)
+        self.assertAlmostEqual(p.slope(sickness.untied(p, events)), 0, places=5)
+
+    def test_interval(self):
+        self.assertAlmostEqual(sickness.stretch(13), 2.1788 / 1.95996 * math.sqrt(13 / 12), places=3)
+        self.assertAlmostEqual(sickness.stretch(5), 2.7764 / 1.95996 * math.sqrt(5 / 4), places=2)
+        self.assertAlmostEqual(sickness.stretch(14, 2), 2.1788 / 1.95996 * math.sqrt(14 / 12), places=3)
+        self.assertTrue(math.isnan(sickness.interval(1.0, [1.0] * 100, 2, 2)[0]))      # two maps of one year each
+        low, high = sickness.interval(10.0, [float(v) for v in range(1, 21)], 13)
+        self.assertAlmostEqual(low, 10 - 9 * sickness.stretch(13))
+        self.assertAlmostEqual(high, 10 + 10 * sickness.stretch(13))
+        # what couldn't be worked out could have been anything, at either end
+        self.assertEqual(sickness.interval(1.0, [1.0] * 90 + [math.nan] * 10, 13), (-math.inf, math.inf))
+        low, high = sickness.interval(1.0, [0.5] * 500 + [1.5] * 490 + [math.nan] * 10, 13)
+        self.assertTrue(-math.inf < low < 0.5 and 1.5 < high < math.inf)
+        self.assertEqual(sickness.verdict(-math.inf, math.inf), "can't tell")
+        self.assertTrue(math.isnan(sickness.interval(math.nan, [1.0] * 100, 13)[0]))
+        self.assertTrue(math.isnan(sickness.interval(1.0, [], 13)[0]))
+
+    def test_verdict(self):
+        self.assertIn("at most half", sickness.verdict(-0.1, 0.49))
+        self.assertIn("a large part", sickness.verdict(0.51, 1.2))
+        self.assertEqual(sickness.verdict(0.2, 0.8), "can't tell")
+        self.assertIn("too few", sickness.verdict(math.nan, math.nan))
+        self.assertTrue(math.isnan(sickness.over(0.2, 0.0)))
+        self.assertTrue(math.isnan(sickness.over(0.2, math.nan)))
+
+    def test_made_up_events_give_back_the_r_put_in(self):
+        p = self.made(0.6, noise=random.Random(6), scale=200)
+        corners = self.made(0.0, noise=random.Random(7), scale=200).deaths["arterial"]      # the same city, but these don't follow
+        seen = sickness.made_up(p, corners, p.deaths["address"])
+        for true, (middle, below, above) in seen.items():
+            self.assertAlmostEqual(middle, true, delta=0.1)
+        self.assertEqual((seen[0.0][1], seen[1.0][2]), (1.0, 1.0))
+        # with no slope at addresses to compare with, nothing can be said (and it doesn't hang)
+        self.assertEqual(sickness.made_up(p, p.deaths["arterial"], {})[0.0][1:], (0.0, 0.0))
+
+    def test_spread_keeps_the_order(self):
+        half = 2      # work can use what is around it
+        self.assertEqual(lib.spread(lambda x: x / half, range(200)), [x / 2 for x in range(200)])
+        self.assertEqual(lib.spread(lambda x: x, []), [])
+        with self.assertRaises(ZeroDivisionError):
+            lib.spread(lambda x: 1 / x, [1, 0, 2])
+
+    def test_the_same_group_has_r_one(self):
+        p = self.made(0.6, noise=random.Random(6))
+        r, low, high = sickness.Follow(p, 20).r("arterial")
+        self.assertAlmostEqual(r, 1)
+        self.assertAlmostEqual(low, 1)
+        self.assertAlmostEqual(high, 1)
+
+    @staticmethod
+    def row(day, kind="wildlife", place="postal", ward="Davenport (09)", a="", b="", status="Closed", time="09:00:00"):
+        return {"created": f"{day} {time}", "kind": kind, "place": place, "ward": ward, "street_a": a, "street_b": b, "status": status,
+                "when": datetime.datetime.fromisoformat(f"{day} {time}")}
+
+    PLACES = {("BIG RD", "MAIN ST"): {"match": "one", "ids": "1"}, ("MAIN ST", "SIDE RD"): {"match": "one", "ids": "2"},
+              ("BIG RD", "SOME TRL"): {"match": "one", "ids": "3"}}
+    LISTED = {"1": {"city_class": "major", "road_class": "major arterial"}, "2": {"city_class": "minor", "road_class": "local"},
+              "3": {"city_class": "lesser", "road_class": "major arterial"}}
+
+    def test_panel(self):
+        row, corner = self.row, dict(place="intersection", a="BIG RD", b="MAIN ST")
+        sick = [row("2020-01-05"), row("2020-01-06"), row("2020-01-07", place="intersection", a="BIG RD", b="MAIN ST"),
+                row("2020-01-08", kind="domestic"), row("2020-02-08", ward="Unknown"), row("2020-02-09"), row("2020-03-09")]
+        dead = [row("2020-01-10"), row("2020-01-11", kind="domestic"), row("2020-01-12", kind="expressway", place="none"),
+                row("2020-01-13", **corner), row("2020-01-14", **corner), row("2020-01-20", **corner),       # two events
+                row("2020-01-15", place="intersection", a="MAIN ST", b="SIDE RD"),
+                row("2020-01-16", place="intersection", a="BIG RD", b="SOME TRL"),                           # not where streets meet
+                row("2020-01-27", ward="Willowdale (18)", **corner),                                        # another area
+                row("2020-01-18", kind="park"),
+                row("2020-02-28", **corner), row("2020-02-29", ward="Willowdale (18)", **corner),            # one animal, two wards
+                row("2020-02-10"), row("2020-02-11", **corner), row("2020-03-10")]                           # March: no corner, so left out
+        p, lost = sickness.panel(dead, sick, self.PLACES, self.LISTED, 3, sickness.area_of)
+        t = "Toronto and East York"
+        self.assertEqual(p.sick, {(t, 2020, 1): 2, (t, 2020, 2): 1})
+        self.assertEqual(p.deaths["address"], {(t, 2020, 1): 1, (t, 2020, 2): 1})
+        self.assertEqual(p.deaths["pets"], {(t, 2020, 1): 1})
+        self.assertEqual(p.deaths["expressway"], {(t, 2020, 1): 1})
+        self.assertEqual(p.deaths["arterial"], {(t, 2020, 1): 2, (t, 2020, 2): 2, ("North York", 2020, 1): 1})
+        self.assertEqual(p.deaths["major arterial"], p.deaths["arterial"])
+        self.assertEqual(p.deaths["local"], {(t, 2020, 1): 1})
+        self.assertEqual({m for _, m in p.cells[2020]}, {1, 2})
+        self.assertAlmostEqual(lost, 1 / 17)      # one of 5 sick at addresses, 3 dead at addresses and 9 at corners
+
+    def test_panel_smooth_takes_the_mean_of_two_months(self):
+        row, corner = self.row, dict(place="intersection", a="BIG RD", b="MAIN ST")
+        sick = [row(d) for d in ("2019-12-05", "2020-01-05", "2020-01-06", "2020-01-07", "2020-02-07")]
+        dead = [row(f"{m}-10", **k) for m in ("2019-12", "2020-01", "2020-02") for k in ({}, corner)]
+        p = sickness.panel(dead, sick, self.PLACES, self.LISTED, 3, sickness.area_of)[0].smoothed()
+        t = "Toronto and East York"
+        self.assertEqual(p.sick, {(t, 2020, 1): 2, (t, 2020, 2): 2})      # December has no month before it
+        self.assertEqual((dict(p.cells), p.years), ({2020: [(t, 1), (t, 2)]}, [2020]))
+        # a ward doesn't come to life outside its own time
+        months = {(y, m) for y in (2017, 2018) for m in range(1, 13)}
+        wards = sickness.Panel({("old", 2017, 1): 1, ("old", 2017, 12): 3, ("new", 2018, 1): 4, ("new", 2018, 12): 2}, {}, months).smoothed()
+        self.assertEqual(wards.cells, {2017: [("old", m) for m in range(2, 13)], 2018: [("new", m) for m in range(2, 13)]})
+        self.assertEqual((wards.sick[("old", 2017, 2)], wards.sick[("new", 2018, 12)]), (0.5, 1))
+
+    def city(self, d, years=range(2018, 2023), ward=None, follow=1.0):
+        """A small made-up city on disk. follow: how strongly deaths at addresses follow sickness."""
+        rng = random.Random(8)
+        dead, sick = [], []
+        for y in years:
+            for m in range(1, 13):
+                for w in self.AREA_WARDS:
+                    wave = math.exp(rng.gauss(0, 0.8))
+                    day = lambda: f"{y}-{m:02d}-{rng.randint(1, 28):02d} {rng.randint(0, 23):02d}:00:00"
+                    for _ in range(round(20 * wave)):
+                        sick.append([day(), "wildlife", "Closed", "postal", "M4L", "", "", ward or w, "t"])
+                    for _ in range(round(10 * wave ** follow)):
+                        dead.append([day(), "wildlife", "Closed", "postal", "M4L", "", "", w, "t"])
+                    for _ in range(4):
+                        dead.append([day(), "wildlife", "Closed", "intersection", "", "BIG RD", "MAIN ST", w, "t"])
+                    dead.append([day(), "domestic", "Closed", "postal", "M4L", "", "", w, "t"])
+        for name, head, rows in (("dead_animals.csv", extract.OUT, dead), ("sick_animals.csv", extract.OUT, sick),
+                                 ("places.csv", ["street_a", "street_b", "match", "ids"], [["BIG RD", "MAIN ST", "one", "1"]]),
+                                 ("ravines.csv", ["id", "city_class", "road_class"], [["1", "major", "major arterial"]])):
+            with open(os.path.join(d, name), "w", newline="", encoding="utf-8") as fh:
+                csv.writer(fh).writerows([head, *rows])
+
+    def test_the_answer_is_hidden_until_asked_for(self):
+        with tempfile.TemporaryDirectory() as d:
+            self.city(d)
+            args = ("--boot", "100", "--days", "0", "--from", "2018", "--to", "2022", d)
+            code, out, err = run(sickness, *args)
+            self.assertEqual((code, err), (0, ""))
+            self.assertIn("hidden", out)
+            self.assertNotIn("MAIN", out)
+            self.assertNotIn("verdict", out)
+            code, shown, _ = run(sickness, "--reveal", *args)
+            self.assertEqual(code, 0)
+            self.assertTrue(shown.startswith(out[:out.index("  hidden")]))    # the same up to there
+            self.assertIn("MAIN: intersections of arterial roads, by ward", shown)
+            self.assertIn("verdict", shown)
+            self.assertIn("MAIN: intersections of arterial roads, by area", run(sickness, "--reveal", "--by", "area", *args)[1])
+
+    def test_it_stops_where_the_plan_says(self):
+        with tempfile.TemporaryDirectory() as d:
+            self.city(d, follow=0.0)                                          # deaths at addresses don't follow sickness
+            args = ("--reveal", "--boot", "100", "--from", "2018", "--to", "2022", d)
+            code, out, _ = run(sickness, *args)
+            self.assertEqual(code, 0)
+            self.assertIn("the thermometer doesn't work", out)
+            for later in ("2. False alarms", "4. The answer", "MAIN", "verdict"):
+                self.assertNotIn(later, out)
+            self.city(d)
+            old, sickness.OFTEN = sickness.OFTEN, 1.01                        # never sure enough
+            try:
+                code, out, _ = run(sickness, *args)
+            finally:
+                sickness.OFTEN = old
+            self.assertEqual(code, 0)
+            self.assertIn("recognised less than", out)
+            self.assertNotIn("MAIN", out)
+
+    def test_bad_input(self):
+        with tempfile.TemporaryDirectory() as d:
+            self.assertEqual(run(sickness, d)[0], 1)                          # nothing there
+            self.city(d, ward="Atlantis (99)")
+            code, _, err = run(sickness, "--from", "2018", "--to", "2022", d)
+            self.assertEqual(code, 1)
+            self.assertIn("ward", err)
+            self.assertEqual(run(sickness, "--from", "2010", "--to", "2016", d)[0], 1)   # no reports in those years
+            self.city(d)
+            self.assertIn("4 years", run(sickness, "--from", "2018", "--to", "2021", d)[2])
+        for bad in (["--boot", "3"], ["--boot"], ["--days", "nan"], ["--from", "2020", "--to", "2019"], ["--by", "street"], ["--by"], ["--what"], ["a", "b"]):
+            self.assertEqual(run(sickness, *bad)[0], 1)
 
 
 class Fetch(unittest.TestCase):

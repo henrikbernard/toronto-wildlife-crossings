@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
-"""Pull every dead-animal request out of the yearly 311 files into one table.
+"""Pull every request about a dead animal, and every one about a sick or injured animal,
+out of the yearly 311 files into two tables.
 
 Usage: python3 -I tools/extract [raw_dir] [out.csv]
        (defaults: data/raw and data/dead_animals.csv)
+The second table, sick_animals.csv, is written next to the first.
 
 Each data/raw/srYYYY.zip holds one CSV with nine columns. The request type was
 renamed over the years, so the names are mapped to a `kind`:
@@ -10,15 +12,19 @@ renamed over the years, so the names are mapped to a `kind`:
   domestic    CADAVER DOMESTIC / Cadaver - Domestic / Pick up Dead Domestic Animals
   expressway  Dead Animal On Expressway
   park        Dead Wildlife in a Park / Dead Animal in a Park
-A type that mentions "dead" or "cadaver" but isn't in the map is reported and left
-out, so a future rename is noticed instead of silently dropping a year.
+and in the second table, for animals that are sick, injured or in distress:
+  wildlife    INJUR/DIST WILDLIFE / Injured - Wildlife
+  domestic    INJUR/DIST DOMESTIC / Injured - Domestic
+A type that mentions "dead" or "cadaver" (or "injured", "sick" or "distress") but isn't in
+the map is reported and left out, so a future rename is noticed instead of silently
+dropping a year.
 
 Output columns: created, kind, status, place, fsa, street_a, street_b, ward, type
   place     intersection (two streets given), postal (first 3 characters only) or none
   street_a/b  upper case, single spaces, in alphabetical order
 The files are untrusted downloads: they are read as text and nothing is executed.
 """
-import csv, datetime, io, os, re, sys, zipfile, zlib
+import contextlib, csv, datetime, io, os, re, sys, zipfile, zlib
 
 HEADER = ["Creation Date", "Status", "First 3 Chars of Postal Code", "Intersection Street 1",
           "Intersection Street 2", "Ward", "Service Request Type", "Division", "Section"]
@@ -29,6 +35,12 @@ KINDS = {
     "dead wildlife in a park": "park", "dead animal in a park": "park",
 }
 LOOKS_DEAD = re.compile(r"cadaver|\bdead\b", re.I)
+SICK_KINDS = {
+    "injur/dist wildlife": "wildlife", "injured - wildlife": "wildlife",
+    "injur/dist domestic": "domestic", "injured - domestic": "domestic",
+}
+LOOKS_SICK = re.compile(r"\binjured\b|\binjur/|\bsick\b|\bdistress", re.I)
+SICK_NAME = "sick_animals.csv"
 FSA = re.compile(r"^[A-Z]\d[A-Z]$")
 MAX_CSV = 1024 ** 3  # refuse a member that claims to unpack to more than 1 GB
 OUT = ["created", "kind", "status", "place", "fsa", "street_a", "street_b", "ward", "type"]
@@ -56,15 +68,16 @@ def read_text(zpath):
         return raw.decode("cp1252")
 
 
-def rows_from(text, stats):
-    """Yield output rows for the dead-animal requests in one year's CSV text."""
+def rows_from(text, stats, kinds=KINDS, looks=LOOKS_DEAD):
+    """Yield output rows for the requests of these kinds in one year's CSV text. A request
+    whose type isn't among them but looks as if it should be is counted in stats."""
     rd = csv.reader(io.StringIO(text, newline=""))
     header = [h.strip("\ufeff ") for h in next(rd, [])]
     if header != HEADER:
         raise ValueError(f"unexpected columns: {header}")
     for r in rd:
         stats["rows"] += 1
-        kind = KINDS.get(squash(r[6]).lower()) if len(r) > 6 else None
+        kind = kinds.get(squash(r[6]).lower()) if len(r) > 6 else None
         if len(r) != len(HEADER):
             # Some divisions have a comma in their name and the file doesn't quote it,
             # which adds a column after the type. Such a row is still usable if its
@@ -72,18 +85,18 @@ def rows_from(text, stats):
             # have pushed the type out of that place.
             stats["malformed"] += 1
             if kind is None or len(r) < len(HEADER):
-                if LOOKS_DEAD.search(",".join(r)):
+                if looks.search(",".join(r)):
                     stats["malformed_dead"] += 1
                 continue
         if any("\n" in x or "\r" in x for x in r):
             # A stray quote can swallow the following lines into one field.
             stats["malformed"] += len(r) == len(HEADER)
-            if LOOKS_DEAD.search(",".join(r)):
+            if looks.search(",".join(r)):
                 stats["malformed_dead"] += 1
             continue
         created, status, fsa, s1, s2, ward, typ = (x.strip() for x in r[:7])
         if kind is None:
-            if LOOKS_DEAD.search(typ):
+            if looks.search(typ):
                 stats["unknown_types"][typ] = stats["unknown_types"].get(typ, 0) + 1
             continue
         try:
@@ -103,6 +116,31 @@ def rows_from(text, stats):
         yield [when.strftime("%Y-%m-%d %H:%M:%S"), kind, status, place, fsa, a, b, ward, squash(typ)]
 
 
+def one_year(name, text, what, kinds, looks, writer):
+    """Write one year's rows for one table. Returns how many warnings it printed."""
+    stats = {"rows": 0, "kept": 0, "malformed": 0, "malformed_dead": 0, "bad_date": 0, "unknown_types": {}}
+    first = last = ""
+    for row in rows_from(text, stats, kinds, looks):
+        if row[0][:4] != name[2:6]:
+            stats["bad_date"] += 1  # a request filed under the wrong year
+            stats["kept"] -= 1
+            continue
+        writer.writerow(row)
+        first = min(first or row[0], row[0])
+        last = max(last, row[0])
+    print(f"{name} {what:>6s} {stats['rows']:8d} {stats['kept']:8d} {stats['malformed']:10d}  {first[:10]}..{last[:10]}")
+    warnings = 0
+    for key, problem in (("malformed_dead", f"malformed rows that mention a {what} animal (left out)"),
+                         ("bad_date", f"{what}-animal rows with an unreadable or wrong-year date (left out)")):
+        if stats[key]:
+            print(f"  WARNING {name}: {stats[key]} {problem}", file=sys.stderr)
+            warnings += 1
+    for typ, n in sorted(stats["unknown_types"].items()):
+        print(f"  WARNING {name}: unmapped type {typ!r} ({n} rows, left out)", file=sys.stderr)
+        warnings += 1
+    return warnings
+
+
 def main(argv):
     root = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
     raw = argv[1] if len(argv) > 1 else os.path.join(root, "data", "raw")
@@ -111,47 +149,37 @@ def main(argv):
     if not files:
         print(f"no srYYYY.zip files in {raw} (run tools/fetch first)", file=sys.stderr)
         return 1
+    sick = os.path.join(os.path.dirname(out), SICK_NAME)
+    if os.path.basename(out).lower() in (SICK_NAME, SICK_NAME + ".part"):
+        print(f"{SICK_NAME} is the second table: choose another name for the first", file=sys.stderr)
+        return 1
+    tables = (("dead", out, KINDS, LOOKS_DEAD), ("sick", sick, SICK_KINDS, LOOKS_SICK))
     problems = skipped = 0
-    tmp = out + ".part"
-    with open(tmp, "w", newline="", encoding="utf-8") as fh:
-        w = csv.writer(fh)
-        w.writerow(OUT)
-        print("file        rows     kept  malformed  first..last kept")
+    with contextlib.ExitStack() as stack:
+        writers = {}
+        for what, path, _, _ in tables:
+            writers[what] = csv.writer(stack.enter_context(open(path + ".part", "w", newline="", encoding="utf-8")))
+            writers[what].writerow(OUT)
+        print("file        table     rows     kept  malformed  first..last kept")
         for name in files:
-            stats = {"rows": 0, "kept": 0, "malformed": 0, "malformed_dead": 0, "bad_date": 0, "unknown_types": {}}
-            first = last = ""
             try:
-                for row in rows_from(read_text(os.path.join(raw, name)), stats):
-                    if row[0][:4] != name[2:6]:
-                        stats["bad_date"] += 1  # a request filed under the wrong year
-                        stats["kept"] -= 1
-                        continue
-                    w.writerow(row)
-                    first = min(first or row[0], row[0])
-                    last = max(last, row[0])
+                text = read_text(os.path.join(raw, name))
+                for what, _, kinds, looks in tables:
+                    problems += one_year(name, text, what, kinds, looks, writers[what])
             except (ValueError, zipfile.BadZipFile, OSError, EOFError, csv.Error, zlib.error) as e:
                 print(f"{name}: SKIPPED, {e}", file=sys.stderr)
                 skipped += 1
-                continue
-            print(f"{name} {stats['rows']:8d} {stats['kept']:8d} {stats['malformed']:10d}  {first[:10]}..{last[:10]}")
-            for key, what in (("malformed_dead", "malformed rows that mention a dead animal (left out)"),
-                              ("bad_date", "dead-animal rows with an unreadable or wrong-year date (left out)")):
-                if stats[key]:
-                    print(f"  WARNING {name}: {stats[key]} {what}", file=sys.stderr)
-                    problems += 1
-            for typ, n in sorted(stats["unknown_types"].items()):
-                print(f"  WARNING {name}: unmapped type {typ!r} ({n} rows, left out)", file=sys.stderr)
-                problems += 1
     if skipped:
-        os.remove(tmp)  # a table missing whole years must not replace a complete one
-        print(f"{skipped} file(s) could not be read; {out} was not written", file=sys.stderr)
+        for _, path, _, _ in tables:
+            os.remove(path + ".part")  # a table missing whole years must not replace a complete one
+        print(f"{skipped} file(s) could not be read; {out} and {sick} were not written", file=sys.stderr)
         return 1
+    for _, path, _, _ in tables:
+        os.replace(path + ".part", path)
     if problems:
-        os.replace(tmp, out)
-        print(f"wrote {out}, with {problems} warning(s) above", file=sys.stderr)
+        print(f"wrote {out} and {sick}, with {problems} warning(s) above", file=sys.stderr)
         return 2
-    os.replace(tmp, out)
-    print("wrote", out)
+    print("wrote", out, "and", sick)
     return 0
 
 

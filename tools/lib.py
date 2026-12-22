@@ -1,5 +1,5 @@
 """Shared by the tools: reading the extracted table and merging reports into events."""
-import collections, csv, datetime, math, struct, zipfile
+import collections, concurrent.futures, csv, datetime, math, multiprocessing, os, struct, zipfile
 
 MAX_SHP = 256 * 1024 * 1024
 # The city's kinds of street, ranked: a crossing's road class is that of the biggest
@@ -183,3 +183,25 @@ def crossing_events(reports, places, days, compared):
         else:
             lost[key[1]] += len(times)
     return at, lost
+
+
+_work = None
+
+
+def spread(work, jobs):
+    """[work(job) for job in jobs], on all processors where the system can do that simply. The
+    order stays; work must not depend on what another job did."""
+    global _work
+    jobs, workers = list(jobs), os.cpu_count() or 1
+    if "fork" not in multiprocessing.get_all_start_methods() or workers < 2 or len(jobs) < 2:
+        return [work(j) for j in jobs]
+    _work = work      # the children are copies of this process, so they find it here
+    try:
+        with concurrent.futures.ProcessPoolExecutor(workers, multiprocessing.get_context("fork")) as pool:
+            return list(pool.map(_do, jobs, chunksize=max(1, len(jobs) // (8 * workers))))
+    finally:
+        _work = None
+
+
+def _do(job):
+    return _work(job)

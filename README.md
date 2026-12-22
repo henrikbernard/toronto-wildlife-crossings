@@ -125,8 +125,9 @@ Run them in this order:
   bridges and culverts, its council districts and the speed limits in its by-law into
   `data/raw/` (about 160 MB; not in git). For the speed limits it reads through a file of
   over 1 GB, which takes a minute or more.
-- `python3 -I tools/extract` writes all dead-animal requests into `data/dead_animals.csv`
-  and warns if a request type was renamed again.
+- `python3 -I tools/extract` writes all dead-animal requests into `data/dead_animals.csv`,
+  those about sick or injured animals into `data/sick_animals.csv`, and warns if a request
+  type was renamed again.
 - `python3 -I tools/hotspots` tests whether the same intersections come back year after year.
 - `python3 -I tools/places` looks up where each reported intersection is (`data/places.csv`)
   and lists every intersection in the city with its road class (`data/crossings.csv`).
@@ -150,6 +151,9 @@ Run them in this order:
 - `python3 -I tools/slower` tests whether fewer dead animals were reported where the limit
   went from 60 to 50 km/h. It prints the answer only with `--reveal`; the method was fixed
   before anyone had seen it.
+- `python3 -I tools/sickness` asks whether deaths on big roads rise and fall with the waves of
+  sickness among the city's wildlife, as deaths at addresses do. It too prints the answer only
+  with `--reveal`. Its checks take half an hour on 16 processors.
 - `python3 -I tools/map` builds the data files for the map page in `map/`.
 - `python3 -I test/test_tools.py` runs the tests.
 
