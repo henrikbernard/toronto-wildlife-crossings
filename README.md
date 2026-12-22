@@ -88,6 +88,11 @@ What it does not have:
 - **Squirrels, most likely.** The City doesn't collect small animals such as squirrels (its
   Animal Services page asks people to bag them, read 2026-12-22), so few of them can be
   expected among these requests. Squirrel deaths are probably missing from all our numbers.
+- **Mostly raccoons, as far as anyone has said.** Animal Services estimated that about 90% of
+  its 2,851 requests for dead and 3,716 for sick or injured animals in January to April 2024
+  were about raccoons (Global News, 2024-05-09). Even if all the others were dead animals,
+  that leaves at least three quarters of the dead ones. It is one estimate, for four
+  months, for the whole city; on big roads the mix may differ.
 - **Cause.** Hit by a car, or sick and died beside the road: no difference here.
 - **Time of death.** Only when somebody reported it, mostly in the morning.
 - **A road, necessarily.** Some "intersections" are two park trails.
