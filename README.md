@@ -85,6 +85,9 @@ an intersection (about a quarter of them) or the first three characters of a pos
 
 What it does not have:
 - **Species.** A raccoon, a skunk and a pigeon are all "wildlife".
+- **Squirrels, most likely.** The City doesn't collect small animals such as squirrels (its
+  Animal Services page asks people to bag them, read 2026-12-22), so few of them can be
+  expected among these requests. Squirrel deaths are probably missing from all our numbers.
 - **Cause.** Hit by a car, or sick and died beside the road: no difference here.
 - **Time of death.** Only when somebody reported it, mostly in the morning.
 - **A road, necessarily.** Some "intersections" are two park trails.
