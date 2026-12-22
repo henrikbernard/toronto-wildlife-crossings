@@ -776,3 +776,78 @@ Open questions, updated:
 - Places where cars were *really* slowed down (speed humps, narrower lanes). The City may
   have the dates that are missing from its list.
 - Where along the stretch do the animals lie? The City may know.
+
+## 2026-12-22: road deaths, or sick animals that died beside the road? (the plan)
+
+Everything here rests on something we never tested: that an animal reported at a corner of
+a big road was killed by a car. The data has no cause of death. Raccoons also die of
+distemper, in waves, and some of those lie beside roads too. If that is most of them,
+fences and slower cars would save far fewer animals than the counts suggest.
+
+The city's files hold something we hadn't used: about 169,000 requests about *sick or
+injured* wildlife since 2012. When distemper comes through, they should rise. The virus is
+said to go round Toronto's raccoons every two to three years (CTV News, 2022-11-10). One
+rise is going on now: 3,887 requests about unwell raccoons from September 1 to December 6,
+2026, against 2,260 in the same weeks of 2025, though the city doesn't confirm that it is
+distemper (CP24, 2026-12-09). So the idea is simple. **When a wave of sickness comes, do
+deaths on big roads rise as much as deaths at addresses?** If they rise as much, the two
+are the same kind of death. If they hardly rise, most deaths on big roads have another
+cause.
+
+What was already known when this was written: the yearly totals of sick and of dead
+reports for the whole city (seen while listing the request types), and the calendar above,
+where arterials have a smaller share of November and December. Nothing about how reports
+of the dead follow reports of the sick, in any group.
+
+**The numbers used**
+- Sickness: requests about sick or injured wildlife *at addresses*, by area and month,
+  2013 to 2025. Those at intersections are left out, since many of them will have been
+  hit.
+- Deaths: wildlife reports at addresses, and events at intersections of arterial roads,
+  counted as in `tools/seasons`. Collector and local streets are shown as well.
+- Areas: Etobicoke York, North York, Scarborough, Toronto and East York, by the ward in
+  the report.
+- 2026 is left out because the year isn't complete. It can serve as a fresh check later.
+
+**The comparison.** For each group, how strongly deaths follow sickness (b): deaths are
+modelled as Poisson counts, with a level for each area in each month of the year, a level
+for each single month that all areas share, and sickness to the power b. The shared level
+removes whatever happens to the whole city at once: weather, holidays, the pandemic, the
+new request types in 2022. What is left is whether deaths rise *more* in the area where
+sickness rises more. The answer is the ratio **r = b on arterials / b at addresses**.
+Things that blur both alike, such as injured animals counted among the sick, cancel out in
+r.
+
+**How to read r.** If deaths on arterials were the same mix as at addresses, r would be 1.
+If none of them had to do with the waves, 0. If all the deaths at addresses came from the
+waves, the share on arterials would be r; if only some did, it would be less. So r is
+roughly the most that sickness could account for.
+
+**Steps, in this order**
+1. Does the thermometer work? b at addresses must be clearly above 0. Dead *pets* are the
+   check: they don't catch the raccoons' wave, so their b shouldn't be more than half of
+   that at addresses. If it is, we are measuring how eagerly people report. If either
+   fails, stop: can't tell.
+2. Does the method raise false alarms? Pair the arterial events with the sickness of
+   another year, many times. A 95% interval should miss 0 about 1 time in 20.
+3. What could be seen? Make up arterial events with a known r and see what comes out. If a
+   true r of 0 isn't put below 0.5 at least 4 times out of 5, use wards instead of the
+   four areas, and if that doesn't help either, say that the data can't answer this.
+4. Only then the arterials. The code is finished, tested, reviewed and published first.
+
+**The verdict, fixed now**, from the 95% interval of r (whole years drawn again at
+random):
+- all of it below 0.5: at most half of the reported deaths on big roads belong to the
+  waves of sickness;
+- all of it above 0.5: a large part may, and the project has to say so at the top;
+- otherwise: can't tell, and we report which values are ruled out.
+
+**What could fool it.** Sick raccoons may be reported from quiet residential streets, and
+big roads lie elsewhere in the same area. That alone would make r too low. Two checks:
+wards instead of the four areas, which brings the two closer together, and intersections
+of local streets, which are corners too but lie between the houses; if those also hardly
+follow sickness, a low r on arterials says something about corners, not about cars. In the
+other direction, more raccoons mean more sick ones and more on the road, which makes r too
+high. And a sick raccoon wanders into traffic: it counts as part of the wave here,
+although a car killed it. Deaths that have nothing to do with the waves *or* with cars,
+such as old age, can't be seen this way at all.
