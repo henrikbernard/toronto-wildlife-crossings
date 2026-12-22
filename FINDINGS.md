@@ -645,3 +645,60 @@ Two other things the City did, looked at and put aside for now:
 Open questions, updated:
 - The test above.
 - Where along the stretch do the animals lie? The City may know.
+
+### The details, fixed the same day, still before any result
+
+We have now worked through the by-law and the lists of speed counts, but not yet looked at
+the animals on one group of roads against the other. What we found makes some choices
+necessary. They are written down here, with the reasons, before the comparison is run.
+
+What the by-law gives: about 277 km of arterial road (counting the two carriageways of a
+divided road separately) went from 60 to 50 km/h between July 2019 and the end of 2021,
+177 km of it by one by-law of July 2019. The City itself speaks of about 250 km of major
+arterials in the first phase, so little seems to be missing. On about 540 km the limit
+stayed the same from 2013 to 2025. About 45 km had gone from 60 to 50 in July 2016
+already. The rest changed in other ways (mostly 50 to 40), or can't be read for certain
+(31 km).
+
+1. **The years.** Before: January 2013 to October 2019. After: January 2022 to December
+   2025. November 2019 to December 2021 is left out, a little more than planned: the
+   by-law is from July 2019, but the City says the signs went up in November and December,
+   some roads followed in 2020 and 2021, and then came the pandemic.
+2. **Which corner belongs to which group.** Reports name a corner. It counts as changed
+   only if every arterial segment that meets there changed, and as unchanged only if every
+   one kept its limit. Mixed corners are left out and counted; a second version shares
+   them out.
+3. **District by district.** More than half of the roads that changed are in Scarborough;
+   the largest part of those that didn't is in Etobicoke and York. Raccoon numbers and
+   outbreaks of disease differ from one part of the city to another. So the main
+   comparison is made inside each of the City's four community council districts and then
+   added up. (Downtown drops out: almost nothing there went from 60 to 50.) The plain
+   version is shown beside it.
+4. **A closer comparison.** About 100 km of arterials *stayed* at 60 km/h. They are the
+   most like the changed ones, so they are also used alone as the unchanged group.
+5. **A second, separate test.** The 45 km that changed in July 2016 are in neither group.
+   They are compared with the same unchanged roads: January 2013 to June 2016 against
+   January 2017 to October 2019. That is a small test, but one without a pandemic in it.
+6. **The interval.** Whole streets are drawn again at random, with everything on them. A
+   corner of two arterials goes with the one that has more corners in the comparison.
+7. **The pretended change.** The same roads and method, 2013 to 2016 against January 2017
+   to October 2019. If the 95% interval doesn't include 1, the two groups weren't moving
+   alike before, and the main result isn't believed.
+8. **Corners without a big road.** Where only small streets meet, the limit on the
+   arterial nearby can't matter much. So the same comparison is made for those corners,
+   each counted with the arterial nearest to it, if there is one within 500 m. If the
+   small streets show the same change as the big ones, then it is the neighbourhood and
+   not the limit.
+9. **What could be seen.** The scatter between streets in the pretended change tells how
+   large a fall we would find four times out of five, if it were there.
+10. **When we would say it worked.** Only if the cars slowed down more on the changed roads
+    than on the others, the main interval lies below 1, the pretended change shows nothing,
+    and the small streets don't show the same. Anything else is "no difference seen" or
+    "can't tell", with the size of effect that can't be ruled out.
+
+The program is written, tested and reviewed with the main result hidden. Only then is it
+shown.
+
+What we expect, for the record: not much. Elsewhere, lower limits without anything else
+have slowed cars by only a few km/h, and in our own numbers faster streets that are
+equally busy didn't have more events.
