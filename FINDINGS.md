@@ -963,3 +963,99 @@ finished program were public before the answer was known (three commits of the s
 Two other AI models reviewed it in three rounds before that and found real mistakes, among
 them the leak described above. The part "how much is it" came afterwards; in a fourth
 round they toned down several sentences of this text that claimed too much.
+
+## 2026-12-23: which places next, and why those? (the plan)
+
+Two questions that sound alike and need different tools:
+- **A. Where will animals be reported in 2027?** For that, a place's own past is allowed.
+- **B. What makes a place bad?** For that it isn't: a model that knows the past only has to
+  say "here again". It should have to work it out from the surroundings.
+
+Events are counted as everywhere here (reports of dead wildlife at an intersection, seven
+days apart or more), at the 19,720 places where two streets of known class meet.
+
+**What we already know, and it matters.** This plan was written after a quick look at how
+well simple forecasts do, with a throwaway script that nobody reviewed. It covered years
+seen many times before. The events of 2022 to 2025 were predicted from 2013 to 2020, and
+scored by how much of the *explainable* difference between places each forecast gets: 0%
+if all places are taken as alike, 100% if only chance is left (estimated by simulation).
+
+| Forecast | explainable part |
+|---|---|
+| road class | 43% |
+| road class, and a ravine within 100 m or not | 45% |
+| the place's own past, pulled towards the average of its road class | 82% |
+
+For a single year ahead (2023, 2024, 2025) the last one reached 83 to 86%, and knowing the
+ravine added nothing to it. So a place's past already holds most of what there is to know,
+and there is little left for a clever model to add. Between 45 and 82 there is a lot of
+room, and that is question B. No other predictor has been looked at for it. The findings
+above on traffic, speed, pedestrians and bridges were known.
+
+### A. The forecast for 2027
+
+The dull one, from the third line of the table. It will be published here with its numbers
+before the end of January 2027, before the City's file has any report from 2027 in it.
+It is scored once 2027 is complete, by the explainable part as above and by how many of
+the year's events fall on the 100 places it ranks highest. It has to beat the plain past
+average. How many reports the whole city gets in 2027 is not part of the forecast.
+
+### B. The model of the surroundings
+
+**The test.** Learn from the events of 2013 to 2020, predict those of 2022 to 2025 (2021
+lacks two months). And learn in some wards, predict in others: a neighbouring corner has
+nearly the same trees and the same streets, so with places picked at random the neighbours would
+give the answer away. Places within 300 m of a ward that is being predicted are left out of
+the learning.
+
+**Five wards are put away**: 1, 3, 4, 15 and 21, drawn by `random.Random(2027)`. Everything
+is chosen and tuned on the other twenty, each predicted from the other nineteen. The five are
+opened once, at the end, with the finished and reviewed program.
+
+**The predictors**, in five groups, chosen for a reason and not because they fit:
+
+| Group | What | Why |
+|---|---|---|
+| 1. Road | road class, number of streets meeting, ravine within 100 m | the starting line |
+| 2. Cars | vehicles a day, measured speed, speed limit | what hits them |
+| 3. Shelter | share of land under trees and in green spaces within 250 m, distance to water and to the ravine, bridge or culvert nearby | where they live and walk |
+| 4. Food | litter bins within 250 m, share of detached houses, kind of zoning, garbage put out by day or by night | what they come for |
+| 5. People | other 311 requests at the same intersection in 2013 to 2020 (potholes, signs, litter; nothing about animals), pedestrians, population density, and from the census: age, income, renters, language, share born abroad | who sees them, and who calls |
+
+Weather is not among them. It is nearly the same all over the city on any day, so it can't
+say where. It belongs to the question *when*, which comes later.
+
+**About group 5.** It is there to correct for reporting, and that is all it can do. Someone
+who has just moved here may not know that 311 exists. A place where nobody calls looks
+safe in this data, and isn't. So:
+- The group is judged and published as a whole. We don't rank its parts, and we don't write that
+  a kind of resident goes with dead animals. The data couldn't show that: the census
+  figures are averages for whole neighbourhoods, and these are reports.
+- If the group matters, the map of "bad places" has been partly a map of who calls, and
+  the project has to say so at the top.
+
+**The models.** First a Poisson regression that anyone can read. Then one that can find
+bends and combinations by itself (boosted trees). The second is used only if it gets at
+least 2 points more on the twenty wards.
+
+**Does a group help?** Each is added to the road group alone, and taken away from the full
+model, because the groups overlap (trees grow along ravines). It counts as helping if it
+adds at least 1 point in both, with the 95% interval above 0 (wards drawn again at random).
+If only the first holds: it stands in for something else we have.
+
+**The verdict, fixed now**, from the five wards put away:
+- 65% or more: the surroundings explain most of it, and it makes sense to look for bad
+  places where nobody has reported any;
+- 50 to 65%: they add something to road class, but the past remains the better guide;
+- below 50%: what we can measure about the surroundings tells us hardly more than the
+  size of the road.
+
+**Afterwards, the odd ones.** Which places have far more events than their surroundings
+suggest, or far fewer? The first may have a hole in a fence or somebody feeding raccoons.
+The second may have something that works. Both are worth a visit, and neither is a
+finding until somebody has looked.
+
+**What it can't say.** What would happen if anything were changed. A predictor that works can
+be a stand-in for the real cause. Trees, bins and houses are as they are today, or in 2019,
+not as they were in each year. And everything counted here is a report, not a
+death.
