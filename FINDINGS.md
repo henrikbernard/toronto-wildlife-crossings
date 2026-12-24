@@ -1215,3 +1215,37 @@ and the best one is 2027. And as before: reports, not deaths, and no causes.
 - The ravines again, with the number of other requests held equal.
 - For 2027, a second forecast beside the plain one: a place's past pulled towards what its surroundings suggest instead of
   the average of its road class. Both get published before the end of January and scored alike.
+
+## 2026-12-24: is it how many people, or who they are? (the method)
+
+The answer above raised the question at once: what exactly about people was it? The plan said that the
+group is judged only as a whole. We change that rule here in one respect, together, and **after** seeing the first
+answer. So this is a second look at the same twenty wards and not a new test: the five are used up.
+
+`tools/explain --people` splits the group into two halves:
+- **numbers:** other 311 requests at the intersection, pedestrians, people per square kilometre;
+- **background:** what the census says about the whole neighbourhood: age, income, renters, language, share born
+  abroad.
+
+Each half is added to everything but people, and taken from the full model. It helps, as before, if both
+make at least 1 point with a 95% interval above 0. The model stays the same.
+
+**What stays forbidden.** No single fact is ranked or named, not even its direction. The tool doesn't print it.
+
+**Can the method tell the halves apart?** In how many of 16 invented cities each half was said to help, with
+strong effects, then with effects half as strong:
+
+| What is true in the city | numbers | background |
+|---|---|---|
+| only the road matters | 0, 0 | 0, 0 |
+| the numbers matter | **16, 15** | 0, 0 |
+| the background matters | 0, 0 | **16, 12** |
+| both matter | **16, 14** | **16, 13** |
+
+**How to read it, decided before seeing it:**
+- *Only the numbers help:* the correction needs to know how much goes on at a corner, not who lives around it.
+- *Only the background helps, or both do:* reports differ between neighbourhoods in a way that goes with the census.
+  That is **not** a statement about residents. The same figures also go with where a neighbourhood
+  lies, how old it is, how its streets are built and how well the City's services are known there. It would be a reason to
+  ask where reports are missing.
+- *"No"* means small or nothing, not nothing: a weak effect was missed in up to 4 of 16 cities.

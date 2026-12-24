@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """What makes a place bad? Predict an intersection's dead animals from its surroundings alone.
 
-Usage: python3 -I tools/explain [--reveal | --open] [--cities N] [--size X] [--boot N] [data_dir]
+Usage: python3 -I tools/explain [--reveal | --open] [--people] [--cities N] [--size X] [--boot N] [data_dir]
        (defaults: 16 invented cities of each kind, effects in them of size 1, 2000 resamples, data)
 Reads  data/surroundings.csv (tools/surroundings), data/dead_animals.csv (tools/extract)
        and data/places.csv (tools/places)
@@ -17,6 +17,9 @@ what was reported at the place it predicts: only what lies around it.
   --open       the same, and then the five wards put away (1, 3, 4, 15, 21), predicted from the
                twenty. To be done once, at the end. Without this option their events are replaced
                by "not a number" as soon as they are read, so nothing can lean on them unnoticed.
+               (It was done on 2026-12-23. They are used up.)
+  --people     splits the group "people" in two and asks which half helps, on the twenty wards. Decided
+               after the first answer was known (FINDINGS.md, 2026-12-24). Without --reveal: only tries it
 
 THE SCORE is the explainable part: 0 if all places are taken as alike, 100 if only chance is left.
 Both are Poisson deviances of the later events. Every forecast is first scaled to the right total,
@@ -33,8 +36,10 @@ class among the places learned from, and the model is told that it wasn't known.
 THE GROUPS of predictors: road, cars, shelter, food, people. Each is added to the road alone and
 taken away from the full model. It helps if both make a difference of at least 1 point with a 95%
 interval above 0 (whole wards drawn again). If only adding does, it stands in for something else.
-The group "people" says who sees and who calls. It is judged only as a whole, and what the
-model makes of its parts is not printed, on purpose: see the plan.
+The group "people" says who sees and who calls. What the model makes of its single parts is not
+printed, on purpose: see the plan. It is judged as a whole, and with --people in two halves: "numbers" (other
+requests, pedestrians, density) and "background" (the census: age, income, renters, language, born
+abroad). Each half is added to everything but people, and taken from the full model, by the same rule.
 
 THE VERDICT, from the five wards: 65 points or more, the surroundings explain most of it; 50 to 65, they
 add something to the size of the road; below 50, hardly anything.
@@ -129,6 +134,8 @@ PREDICTORS = (
     ("people", "born abroad", lambda r: r["born_abroad"]),
 )
 SIZE_OF_ROAD = ("minor arterial", "collector", "local street")
+HALVES = {"numbers": ("other requests (log)", "pedestrians an hour (log)", "density (log)"),
+          "background": ("older", "income (log)", "renters", "language", "born abroad")}
 
 
 class Places:
@@ -378,6 +385,21 @@ def judge(added, removed):
     return "helps" if first and second else "stands in for something else" if first else "only together with the others" if second else "no"
 
 
+def halves_of(P):
+    """{name: which columns} and the comparisons, for the two halves of the group "people"."""
+    rest = P.columns(*(g for g in GROUPS if g != "people"))
+    out = {"rest": rest, "all": P.columns(*GROUPS)}
+    for h, labels in HALVES.items():
+        out["+" + h] = rest | np.array([n.removesuffix(": not known") in labels for n in P.label])
+    a, b = HALVES
+    return out, {a: (("+" + a, "rest"), ("all", "+" + b)), b: (("+" + b, "rest"), ("all", "+" + a))}
+
+
+def groups_of(P):
+    """{name: which columns} and the comparisons, for the groups: added to the road, and taken from everything."""
+    return variants_of(P), {g: (("+" + g, "road"), ("all", "-" + g)) for g in GROUPS[1:]}
+
+
 def variants_of(P):
     """{name: which columns}"""
     out = {"size of the road": np.isin(np.array(P.label), SIZE_OF_ROAD), "road": P.columns("road"), "all": P.columns(*GROUPS)}
@@ -390,9 +412,9 @@ def variants_of(P):
 class Study:
     """Everything about some wards, each predicted from the others."""
 
-    def __init__(self, P, past, later, wards, boot, run, share=None, trees=True, seed=20270101):
+    def __init__(self, P, past, later, wards, boot, run, share=None, trees=True, seed=20270101, parts=groups_of):
         self.score = Score(P, past, later, np.isin(P.ward, wards), wards, share)
-        named = variants_of(P)
+        named, compared = parts(P)
         full = [named["all"]]
         tried = across(P, past, wards, by_regression, full, STRENGTHS, run)[0]
         points = [self.score.points(f) for f in tried]
@@ -407,8 +429,8 @@ class Study:
         self.forecasts = dict(zip(named, got))
         self.draws = np.random.default_rng(seed).integers(0, len(wards), (boot, len(wards)))
         self.groups = {}
-        for g in GROUPS[1:]:
-            added, removed = self.gain("+" + g, "road"), self.gain("all", "-" + g)
+        for g, (with_it, without_it) in compared.items():
+            added, removed = self.gain(*with_it), self.gain(*without_it)
             self.groups[g] = (added, removed, judge(added, removed))
 
     def gain(self, more, less):
@@ -499,6 +521,55 @@ def check(P, past, cities, size, boot):
               + f"     {g[:, -2].mean():6.1f} {g[:, -1].mean():6.1f}")
 
 
+def _mixture(P, half, rows, rng):
+    """An effect made of the facts of one half, in proportions that differ from city to city."""
+    v = sum(rng.normal() * _z(P, label, rows) for label in HALVES[half])
+    return 0.5 * (v - v[rows].mean()) / v[rows].std()
+
+
+HALVES_INVENTED = (
+    ("only the road matters", (), lambda P, r, rng: 0.3 * _z(P, "ravine within 100 m", r)),
+    ("the numbers matter", ("numbers",), lambda P, r, rng: _mixture(P, "numbers", r, rng)),
+    ("the background matters", ("background",), lambda P, r, rng: _mixture(P, "background", r, rng)),
+    ("both matter", ("numbers", "background"), lambda P, r, rng: _mixture(P, "numbers", r, rng) + _mixture(P, "background", r, rng)),
+)
+
+
+def check_halves(P, past, cities, size, boot):
+    """The same trial for the two halves of the group "people"."""
+    rows = np.isin(P.ward, WARDS)
+    average = [past[rows & (P.kind == k)].mean() if (rows & (P.kind == k)).any() else 0 for k in range(len(CLASSES))]
+
+    def city(job):
+        kind, n = job
+        rng = np.random.default_rng([200 + kind, n])
+        a, b = invent(P, size * HALVES_INVENTED[kind][2](P, rows, rng), average, rows, rng)
+        s = Study(P, a, b, WARDS, boot, one_by_one, trees=False, seed=n, parts=halves_of)
+        return [s.groups[h][2] == "helps" for h in HALVES]
+
+    print(f"Does it find the right half? In how many of {cities} invented cities each half is said to help"
+          + (f" (effects {size:g} times as strong)" if size != 1 else ""))
+    print(f"  {'what is true there':34s}" + "".join(f"{h:>13s}" for h in HALVES))
+    jobs = [(k, n) for k in range(len(HALVES_INVENTED)) for n in range(cities)]
+    got = np.array(spread(city, jobs), dtype=float).reshape(len(HALVES_INVENTED), cities, -1)
+    for (name, true, _), g in zip(HALVES_INVENTED, got):
+        print(f"  {name:34s}" + "".join(f"{int(g[:, i].sum()):12d}{'*' if h in true else ' '}" for i, h in enumerate(HALVES)))
+    print("  (* the half that has an effect there)")
+
+
+def show_halves(study):
+    s = study
+    print(f"\nThe group 'people' in two halves, on the twenty wards ({s.name})")
+    for name, label in (("rest", "everything but people"), ("+numbers", "with the numbers"), ("+background", "with the background"), ("all", "with both")):
+        p, low, high = s.interval(s.forecasts[name])
+        print(f"  {label:26s} {p:6.1f}   {low:.1f} to {high:.1f}")
+    cell = lambda v: f"{v[0]:+.1f} ({v[1]:+.1f} to {v[2]:+.1f})"
+    print(f"\n  {'half':12s} {'added to the rest':>26s} {'taken from the full model':>30s}   does it help?")
+    for h, (added, removed, says) in s.groups.items():
+        print(f"  {h:12s} {cell(added):>26s} {cell(removed):>30s}   {says}")
+    print(f"  the numbers instead of the background: {cell(s.gain('+numbers', '+background'))}")
+
+
 def show_twenty(P, past, study):
     s = study
     print(f"\nThe twenty wards, each predicted from the other nineteen ({s.score.rows.sum()} places, {s.score.y.sum():.0f} later events)")
@@ -581,13 +652,15 @@ def read(data):
 
 
 def main(argv):
-    opts, args, data, reveal, unlock = {"--cities": 16, "--size": 1.0, "--boot": 2000}, argv[1:], None, False, False
+    opts, args, data, reveal, unlock, people = {"--cities": 16, "--size": 1.0, "--boot": 2000}, argv[1:], None, False, False, False
     while args:
         a = args.pop(0)
         if a == "--reveal":
             reveal = True
         elif a == "--open":
             reveal = unlock = True
+        elif a == "--people":
+            people = True
         elif a in opts:
             try:
                 opts[a] = type(opts[a])(args.pop(0))
@@ -601,6 +674,9 @@ def main(argv):
             return 1
     if not (1 <= opts["--cities"] <= 1000 and 0 < opts["--size"] <= 5 and 100 <= opts["--boot"] <= 100_000):
         print("--cities between 1 and 1000, --size more than 0 and at most 5, --boot between 100 and 100000", file=sys.stderr)
+        return 1
+    if people and unlock:
+        print("--people is for the twenty wards; the five are used up", file=sys.stderr)
         return 1
     if data is None:
         data = os.path.join(HERE, "..", "data")
@@ -623,8 +699,11 @@ def main(argv):
           f"{len(PREDICTORS)} predictors, {len(P.label) - len(PREDICTORS)} of them with gaps")
     if not reveal:
         print()
-        check(P, past, opts["--cities"], opts["--size"], opts["--boot"])
+        (check_halves if people else check)(P, past, opts["--cities"], opts["--size"], opts["--boot"])
         print("\nThe answer is hidden (--reveal shows it for the twenty wards)")
+        return 0
+    if people:
+        show_halves(Study(P, past, later, WARDS, opts["--boot"], spread, share, parts=halves_of))
         return 0
     study = Study(P, past, later, WARDS, opts["--boot"], spread, share)
     show_twenty(P, past, study)

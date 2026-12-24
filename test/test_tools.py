@@ -2625,13 +2625,13 @@ class Explain(unittest.TestCase):
         self.assertEqual([explain.verdict(x).split()[2] for x in (65.0, 64.9, 50.0)], ["explain", "add", "add"])
         self.assertIn("hardly more", explain.verdict(49.9))
 
-    def city(self, d, closed_times=1):
+    def city(self, d, closed_times=1, by="bins", per=12):
         rng = random.Random(5)
         rows = self.rows()
         reports, pairs = [], []
         for r in rows:
             pairs.append([f"A{r['id']} ST", f"B{r['id']} ST", "one", "road", "", "", "0", "", r["id"]])
-            rate = 0.12 * (4 if r["road_class"] == "major arterial" else 1) * math.exp(float(r["bins"]) / 12)
+            rate = 0.12 * (4 if r["road_class"] == "major arterial" else 1) * math.exp(float(r[by]) / per)
             for year in range(2013, 2026):
                 n = sum(rng.random() < rate for _ in range(8)) * (closed_times if int(r["ward"]) in explain.CLOSED else 1)
                 for k in range(n):
@@ -2702,6 +2702,37 @@ class Explain(unittest.TestCase):
                     self.assertEqual((s.name, s.groups["food"][2]), (name, "helps"))
             finally:
                 explain.STAGES, explain.WORTH = stages, worth
+
+    def test_the_two_halves_of_people(self):
+        P = explain.Places(self.rows())
+        named, compared = explain.halves_of(P)
+        people = P.columns("people")
+        halves = {h: named["+" + h] & ~named["rest"] for h in explain.HALVES}
+        self.assertTrue((named["rest"] == ~people).all() and named["all"].all())
+        self.assertTrue((halves["numbers"] ^ halves["background"] == people).all())         # every fact in exactly one half, and its gaps with it
+        self.assertEqual([n for n, x in zip(P.label, halves["numbers"]) if x],
+                         ["other requests (log)", "pedestrians an hour (log)", "density (log)", "pedestrians an hour (log): not known"])
+        self.assertEqual(explain.groups_of(P)[1], {g: ((f"+{g}", "road"), ("all", f"-{g}")) for g in ("cars", "shelter", "food", "people")})
+        self.assertTrue((explain.groups_of(P)[0]["-people"] == named["rest"]).all())
+        self.assertEqual(compared, {"numbers": (("+numbers", "rest"), ("all", "+background")), "background": (("+background", "rest"), ("all", "+numbers"))})
+        stages, explain.STAGES = explain.STAGES, (5, 20)
+        try:
+            with tempfile.TemporaryDirectory() as d:
+                for by, per, want in (("requests", 60, ("helps", "no")), ("renters", 0.7, ("no", "helps"))):
+                    self.city(d, by=by, per=per)
+                    code, shown, err = run(explain, "--people", "--reveal", "--boot", "100", d)
+                    self.assertEqual(code, 0, err)
+                    self.assertRegex(shown, rf"numbers +[+-].*  {want[0]}\n +background +[+-].*  {want[1]}\n")
+                    self.assertRegex(shown, "numbers instead of the background: " + (r"\+" if by == "requests" else "-"))
+                    self.assertEqual([n for _, n, _ in explain.PREDICTORS if n in shown], [])   # no single fact is named
+                    self.assertNotIn("The five wards", shown)
+                code, hidden, err = run(explain, "--people", "--cities", "1", "--boot", "100", d)
+                self.assertEqual(code, 0, err)
+                self.assertIn("The answer is hidden", hidden)
+                self.assertNotIn("on the twenty wards", hidden)
+                self.assertEqual(run(explain, "--people", "--open", d)[0], 1)
+        finally:
+            explain.STAGES = stages
 
     def test_what_it_shows_and_what_it_keeps(self):
         stages, explain.STAGES = explain.STAGES, (5, 20)

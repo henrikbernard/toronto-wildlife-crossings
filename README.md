@@ -179,7 +179,8 @@ Run them in this order:
 - `python3 -I tools/explain` predicts the events at an intersection from its surroundings
   alone, for wards it hasn't learned from. Without an option it only tries the method on
   invented cities where the truth is known (half an hour on 16 processors). `--reveal` shows the
-  answer for twenty wards, `--open` also for the five put away for the end.
+  answer for twenty wards, `--open` also for the five put away for the end. `--people` asks
+  whether it is how many people there are, or who they are.
 - `python3 -I tools/map` builds the data files for the map page in `map/`.
 - `python3 -I test/test_tools.py` runs the tests.
 
