@@ -1150,3 +1150,68 @@ So, decided before seeing the answer, this is how to read it:
 it knew everything with an effect that can be measured. The rest is what makes single places
 different for reasons nobody measured. How much of that there is in the real city nobody
 knows; in the invented ones it was our choice. The limits of 50 and 65 in the plan stay as they are.
+
+## 2026-12-23: what makes a place bad? The answer
+
+Run once the method was public (commit 344553e), first for the twenty wards, then, with nothing changed,
+for the five put away.
+
+**Verdict, by the rule fixed before: 78.8 points in the five wards. The surroundings explain most of it.**
+
+| Forecast of the events 2022 to 2025 | twenty wards | the five wards |
+|---|---|---|
+| size of the road | 40.5 (33.5 to 45.9) | 40.8 |
+| everything about the road | 55.4 (47.8 to 61.3) | 55.5 |
+| all the surroundings | 77.4 (71.4 to 83.0) | **78.8** |
+| for comparison: the place's own past | 75.4 (68.6 to 81.5) | 79.6 |
+
+So a program that is told nothing about what was ever reported at a place predicts it about as well as the
+place's own past does. The trees got 77.9 on the twenty, less than 2 points more, so the plain regression was used.
+
+**What helps** (twenty wards, in points):
+
+| Group | added to the road | taken from the full model | by our rule |
+|---|---|---|---|
+| cars | +7.5 (3.7 to 11.5) | +0.9 (0.0 to 1.8) | stands in for something else |
+| shelter | +0.9 (0.2 to 1.7) | +0.2 (-0.2 to 0.6) | no |
+| food | +2.4 (0.3 to 4.9) | +2.5 (1.4 to 3.8) | helps |
+| **people** | **+18.4 (14.7 to 22.8)** | **+13.0 (11.1 to 15.0)** | **helps** |
+
+**The map of bad places is partly a map of who calls.** The group that was only there to correct for
+reporting adds more than all the others together: other 311 requests, pedestrians, density and the census, taken as one.
+Which of them does it wasn't tested, on purpose. The plan said that the project then has to say so at the
+top, and now it does. How large that part is, this can't tell: where many people are and many call, there is
+usually more traffic too, and it was counted at only 63% of the places. So the group may also stand in for cars.
+Without it the model gets about 64 points.
+
+**Woods, parks, water and bridges say almost nothing more** once road, traffic and people are known. In the
+invented cities the method found such an effect in 47 of 48, even at half strength in all 16. So if there
+is one, it is small. Whether an animal lives nearby may matter less than we thought for where it is *reported*. It
+also puts a question mark over an earlier finding here: near a ravine, places of the same road class have 1.5 times
+the events. In this model a ravine within 100 m goes with only 1.09 times. The two can't be compared directly (the
+model holds much more equal, spreads the effect over several columns, and pulls all effects
+towards none), so the 1.5 stands for now, but it has to be checked.
+
+**"Food" helps, but it isn't about litter bins.** More bins don't go with more events (0.98 times for one step).
+The largest number in the group is for garbage collected by day, 1.66 times. Only 376 places have collection by
+night, nearly all downtown. So it may simply say that downtown has fewer reports than its big, busy streets
+suggest. We don't conclude anything about food from it.
+
+**Cars** help until people are in the model, then hardly any more. That fits what was written down before: a
+modest effect of cars is one this method misses. It isn't evidence that cars don't matter.
+
+**A check made after the first answer, before opening the five wards.** Could a dead animal also be filed as
+something else, such as road cleaning, so that the answer hides in the count of other requests? Then they would fall on
+the same days at the same corner. They hardly do: about 200 of 199,000 more than chance.
+
+**What else to keep in mind.** The strongest of the four brakes won, so an even stronger one might have been a
+little better; we left it, as planned. The five wards are used up: any later version needs a new test,
+and the best one is 2027. And as before: reports, not deaths, and no causes.
+
+**Next**
+- The odd ones: places with far more or far fewer events than their surroundings suggest.
+- A map that asks what would be reported if people called equally everywhere. Only that could point to bad
+  places which nobody reports.
+- The ravines again, with the number of other requests held equal.
+- For 2027, a second forecast beside the plain one: a place's past pulled towards what its surroundings suggest instead of
+  the average of its road class. Both get published before the end of January and scored alike.
