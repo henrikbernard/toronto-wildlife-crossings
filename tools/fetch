@@ -7,7 +7,8 @@ Asks the city's open data catalogue (CKAN) for each dataset's file list.
   file already present is fetched again only if the catalogue says it changed after
   our copy was downloaded (the current year's file changes monthly), or with --force.
 - The background for the map (intersections, street centrelines, ravine areas), the
-  traffic counts, and the city's four community council districts: fetched once. The city refreshes these daily, and a few
+  traffic counts, the city's four community council districts, and what lies around the
+  intersections (trees, parks, water, zoning, litter bins, wards, the census): fetched once. The city refreshes these daily, and a few
   new streets or counts don't matter here, so they are fetched again only with --force.
 - The speed limits in the traffic by-law, also fetched once. The city publishes them only
   inside one file of all its traffic and parking rules, over 1 GB. It is read as it
@@ -42,6 +43,17 @@ BACKGROUND = [
     ("traffic-and-parking-by-law-schedules", "Traffic and parking by-law schedules", "speed_limits.json", "limits"),
     # bridges with a span of 3 m or more and culverts with an opening of 3 m or more
     ("bridge-structure", "bridges-structure - 4326.csv", "structures.csv", "csv:LOC_DESC"),
+    # what tools/surroundings measures around each intersection
+    ("topographic-mapping-treed-area", "Treed Area WGS84", "trees.zip", "shp"),
+    ("green-spaces", "Green Spaces - 4326.csv", "green_spaces.csv", "csv:geometry"),
+    ("topographic-mapping-waterbodies-and-rivers", "Water Body - 4326.csv", "water.csv", "csv:geometry:200"),
+    ("litter-bin-collection-frequency", "Litter Bin Collection Frequency - 4326.csv", "litter_bins.csv", "csv:geometry"),
+    ("zoning-by-law", "Zoning Area - 4326.csv", "zoning.csv", "csv:geometry"),
+    ("solid-waste-daytime-curbside-collection-areas", "swms-daytime-curbside-wgs84-latitude-longitude",
+     "daytime_collection.zip", "shp"),
+    ("neighbourhoods", "Neighbourhoods - 4326.csv", "neighbourhoods.csv", "csv:geometry:158"),
+    ("city-wards", "City Wards Data - 4326.csv", "wards.csv", "csv:geometry:25"),
+    ("neighbourhood-profiles", "neighbourhood-profiles-2021-158-model", "census.xlsx", "zip"),
 ]
 
 
@@ -67,8 +79,11 @@ def get(url, limit):
     req = urllib.request.Request(url, headers={"User-Agent": "python-urllib"})
     with OPENER.open(req, timeout=120) as r:
         data = r.read(limit + 1)
+        said = r.headers.get("Content-Length")
     if len(data) > limit:
         raise ValueError(f"larger than {limit} bytes: {url}")
+    if said and said.isdigit() and len(data) != int(said):   # the connection broke off; read() doesn't say so
+        raise ValueError(f"got {len(data)} of {said} bytes: {url}")
     return data
 
 
@@ -88,14 +103,17 @@ def usable(path, what):
     """what: "year" (a ZIP with exactly one CSV), "zip" (any ZIP; an xlsx is one),
     "shp" (a ZIP with one shapefile) or "csv:<column>" (a table with that column and
     at least a thousand rows: the city's files have thousands, and a file cut off
-    after its header must not replace a good one)."""
+    after its header must not replace a good one), or "csv:<column>:<rows>" for a
+    table that is known to be shorter."""
     if what.startswith("csv:"):
+        column, _, least = what[4:].partition(":")
+        least = int(least or 1000)
         csv.field_size_limit(64 * 1024 * 1024)  # one street's geometry is a long field
         try:
             with open(path, newline="", encoding="utf-8-sig", errors="replace") as f:
                 rows = csv.reader(f)
                 head = next(rows, [])
-                return what[4:] in head and sum(1 for _ in itertools.islice(rows, 1000)) == 1000
+                return column in head and sum(1 for _ in itertools.islice(rows, least)) == least
         except (OSError, csv.Error):
             return False
     try:

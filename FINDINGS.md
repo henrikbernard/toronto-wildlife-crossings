@@ -966,6 +966,23 @@ round they toned down several sentences of this text that claimed too much.
 
 ## 2026-12-23: which places next, and why those? (the plan)
 
+**Corrected the same evening, before anything was fitted.** The plan said that events are
+counted "as everywhere here", with reports seven days apart or more. Everywhere else here it is
+**three** days, and the quick look had really used seven. It had also counted 383 places
+that have only one street name in the City's file. No report can name such a place, so
+their zeros mean nothing. From here on it is three days and 19,337 places. The quick look
+done again that way:
+
+| Forecast | as first written | corrected |
+|---|---|---|
+| road class | 43% | 42% |
+| road class, and a ravine within 100 m or not | 45% | 43% |
+| the place's own past, pulled towards the average of its road class | 82% | 79% |
+| the same, for a single year ahead | 83 to 86% | 75 to 82% |
+
+The questions, the five wards, the predictors and the limits for the verdict stay as they were.
+The text below is the plan as it was first written.
+
 Two questions that sound alike and need different tools:
 - **A. Where will animals be reported in 2027?** For that, a place's own past is allowed.
 - **B. What makes a place bad?** For that it isn't: a model that knows the past only has to
@@ -1059,3 +1076,29 @@ finding until somebody has looked.
 be a stand-in for the real cause. Trees, bins and houses are as they are today, or in 2019,
 not as they were in each year. And everything counted here is a report, not a
 death.
+
+## 2026-12-23: what lies around each intersection (measured, not yet compared)
+
+`tools/surroundings` has measured the predictors of the plan above for all 19,337
+intersections. Nothing in it has been compared with the reports of dead animals yet, and they
+have no part in the measuring. What came up on the way and matters for the model:
+
+- **Woods, not trees.** The City's file draws woods and groups of trees, 47 square kilometres
+  in all, and no single trees in streets or yards. In the middle case 3% of the land within
+  250 m is wooded. So the model will know about woods, not about old maples in back yards.
+- **Six thousand requests at one corner.** King and John seemed to have ten times as many 311
+  requests as any other place. They were complaints and compliments about City staff, filed at the
+  City's own offices there. Whatever 311 handles itself is now left out.
+- **Much of the traffic isn't known.** Vehicles a day are counted at 63% of the intersections,
+  speed at 44%, pedestrians at 30%, and the speed limit has been worked out for arterials only.
+  Decided now, before any result: a gap gets the middle value of its road class, and the
+  model is told that it was a gap.
+- **Garbage at night is rare.** Only 376 intersections, nearly all downtown, lie where household
+  garbage is collected by night. Whatever the model says about it will rest on little.
+- **A broken counter.** On one residential street 85% of the drivers supposedly keep to 144 km/h or
+  less. Speeds over 100 now count as not known.
+
+Two checks against something independent. For some 77,000 requests from 2019 and 2020 the City
+gives the ward itself: it was ours in 94% of them, the ward next door in 6% (corners on a
+boundary), and never any other. And the shares of woods and green land around 40 random
+places came out within 2 percentage points of counting 4,000 random points in each circle.

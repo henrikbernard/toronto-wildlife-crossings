@@ -15,9 +15,9 @@ def load(name):
     return mod
 
 
-extract, hotspots, places, mapper, fetch, ravines, traffic, shortlist, passages, seasons, stretches, pilot, limits, slower, sickness = (
+extract, hotspots, places, mapper, fetch, ravines, traffic, shortlist, passages, seasons, stretches, pilot, limits, slower, sickness, surroundings = (
     load(n) for n in ("extract", "hotspots", "places", "map", "fetch", "ravines", "traffic", "shortlist", "passages", "seasons", "stretches", "pilot",
-                      "limits", "slower", "sickness"))
+                      "limits", "slower", "sickness", "surroundings"))
 lib = sys.modules["lib"]  # the tools have put their folder on the path and loaded it
 HEAD = ",".join(extract.HEADER) + "\r\n"
 
@@ -2154,6 +2154,290 @@ class Sickness(unittest.TestCase):
             self.assertEqual(run(sickness, *bad)[0], 1)
 
 
+def dbf_bytes(fields, rows):
+    """A minimal dbf table: fields as (name, width), rows of text."""
+    width = 1 + sum(w for _, w in fields)
+    head = struct.pack("<4BIHH", 3, 0, 0, 0, len(rows), 32 + 32 * len(fields) + 1, width) + b"\0" * 20
+    for name, w in fields:
+        head += name.encode().ljust(11, b"\0") + b"C" + b"\0" * 4 + bytes([w]) + b"\0" * 15
+    return head + b"\r" + b"".join(b" " + b"".join(v.encode().ljust(w) for v, (_, w) in zip(r, fields)) for r in rows)
+
+
+def xlsx(path, rows, skip=()):
+    """A minimal spreadsheet: text as shared strings, numbers as numbers. Cells in skip aren't written at all."""
+    words, body = [], ""
+    for i, row in enumerate(rows, 1):
+        body += f'<row r="{i}">'
+        for k, v in enumerate(row):
+            ref = "ABCDEFGH"[k] + str(i)
+            if ref in skip:
+                continue
+            if isinstance(v, str):
+                words.append(v)
+                body += f'<c r="{ref}" t="s"><v>{len(words) - 1}</v></c>'
+            else:
+                body += f'<c r="{ref}"><v>{v}</v></c>'
+        body += "</row>"
+    ns = 'xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"'
+    with zipfile.ZipFile(path, "w") as z:
+        z.writestr("xl/worksheets/sheet1.xml", f"<worksheet {ns}><sheetData>{body}</sheetData></worksheet>")
+        z.writestr("xl/sharedStrings.xml", f"<sst {ns}>" + "".join(f"<si><t xml:space='preserve'>{w}</t></si>" for w in words) + "</sst>")
+
+
+def census_rows(*hoods):
+    """The census sheet for neighbourhoods given as (number, people, older, homes, detached, renters, income, language, born abroad)."""
+    s = surroundings
+    line = lambda label, k: [label] + [h[k] for h in hoods]
+    return [["Neighbourhood Name"] + [f"Place {h[0]}" for h in hoods], line("Neighbourhood Number", 0),
+            line(s.AGE, 1), ["  0 to 14 years"] + [1] * len(hoods), line("  65 years and over", 2),
+            ["Total - Distribution (%) of the population by broad age groups - 25% sample data"] + [100] * len(hoods),
+            ["  65 years and over"] + [99] * len(hoods),               # the same words in another table
+            line(s.HOMES, 3), line("  Single-detached house", 4),
+            line(s.INCOME, 3), line("  Median total income of household in 2020 ($)", 6),
+            line(s.TENURE, 3), ["  Owner"] + [1] * len(hoods), line("  Renter", 5),
+            line(s.SPOKEN, 1), ["    Official languages"] + [5] * len(hoods), line("    Non-official languages", 7),
+            line(s.CAME, 1), line("  Immigrants", 8)]
+
+
+class Surroundings(unittest.TestCase):
+    LAT, LON = 43.70, -79.40
+
+    def at(self, dx, dy):
+        """(lon, lat) so many metres east and north of the test's centre."""
+        return [self.LON + dx / (ravines.M_DEG * ravines.KX), self.LAT + dy / ravines.M_DEG]
+
+    def box(self, x0, y0, x1, y1):
+        return [self.at(x0, y0), self.at(x1, y0), self.at(x1, y1), self.at(x0, y1), self.at(x0, y0)]
+
+    def area(self, *boxes):
+        return json.dumps({"type": "MultiPolygon", "coordinates": [[self.box(*b)] for b in boxes]})
+
+    def test_share_of_a_circle(self):
+        g = surroundings.Grid(0, 0, 2000, 2000)
+        self.assertEqual(g.share(1000, 1000, 250), 0)
+        g.add([[(1000, 0), (2000, 0), (2000, 2000), (1000, 2000)]])        # everything east of x = 1000
+        self.assertAlmostEqual(g.share(1000, 1000, 250), 0.5, delta=0.001)
+        self.assertEqual(g.share(1400, 1000, 250), 1)
+        self.assertEqual(g.share(600, 1000, 250), 0)
+        g.add([[(1000, 0), (2000, 0), (2000, 2000), (1000, 2000)]])        # the same land again doesn't count twice
+        self.assertAlmostEqual(g.share(1000, 1000, 250), 0.5, delta=0.001)
+        self.assertAlmostEqual(g.share(2000, 1000, 250), 0.5, delta=0.02)  # beyond the edge there is nothing
+        ring = surroundings.Grid(0, 0, 1000, 1000)
+        ring.add([[(100, 100), (900, 100), (900, 900), (100, 900)], [(400, 400), (600, 400), (600, 600), (400, 600)]])
+        self.assertEqual(ring.share(500, 500, 90), 0)                      # inside the hole
+        self.assertAlmostEqual(ring.share(500, 500, 250), 1 - 200 * 200 / (math.pi * 250 ** 2), delta=0.01)
+        ring.add([[(-5000, 480), (5000, 480), (5000, 520), (-5000, 520)]]) # sticks out on both sides
+        self.assertAlmostEqual(ring.share(500, 500, 90), 0.28, delta=0.04)
+        with self.assertRaises(ValueError):
+            surroundings.Grid(0, 0, 10 ** 7, 100)
+
+    def test_share_agrees_with_points(self):
+        rng = random.Random(3)
+        star = [(1000 + rng.uniform(150, 600) * math.cos(a / 12 * math.pi), 1000 + rng.uniform(150, 600) * math.sin(a / 12 * math.pi)) for a in range(24)]
+        g = surroundings.Grid(0, 0, 2000, 2000)
+        g.add([star])
+        areas = ravines.Areas([[star]])
+        for x, y in ((1000, 1000), (1203, 911), (777, 1300)):
+            inside = n = 0
+            for i in range(-50, 51):
+                for j in range(-50, 51):
+                    if math.hypot(i, j) <= 50:
+                        n += 1
+                        inside += areas.inside(x + 5 * i, y + 5 * j)
+            self.assertAlmostEqual(g.share(x, y, 250), inside / n, delta=0.01)
+
+    def test_which_area(self):
+        square = lambda x0, x1: [[[(x0, 0), (x1, 0), (x1, 1000), (x0, 1000)]]]
+        r = surroundings.Regions([("a", square(0, 1000)), ("b", square(1000, 2000)), ("c", square(2000, 3000))])
+        self.assertEqual(r.near(800, 500, 300), [(0.0, "a"), (200.0, "b")])
+        self.assertEqual([n for _, n in r.near(1500, 500, 300)], ["b"])
+        self.assertEqual((r.at(1999, 500), r.at(2001, 500), r.at(500, -100), r.at(500, -400)), ("b", "c", "a", None))
+        with self.assertRaises(ValueError):
+            surroundings.Regions([("nowhere", [])])
+
+    def test_spots(self):
+        s = surroundings.Spots([(0, 0), (0, 250), (0, 251), (-249, 0), (300, 300), (0, 0)])
+        self.assertEqual((s.count(0, 0), s.count(5000, 0)), (4, 0))
+
+    def test_collection_by_day_or_night(self):
+        fields = [("AREA_LONG_", 20), ("AREA_NAME", 30)]
+        squares = [[self.box(0, 0, 100, 100)], [self.box(100, 0, 200, 100)]]
+
+        def write(d, names, shapes=squares):
+            p = os.path.join(d, "c.zip")
+            with zipfile.ZipFile(p, "w") as z:
+                z.writestr("a.shp", shp_bytes(shapes))
+                z.writestr("a.dbf", dbf_bytes(fields, names))
+            return p
+        with tempfile.TemporaryDirectory() as d:
+            got = surroundings.collection_areas(write(d, [("D1TU1", "Tuesday 1"), ("D2NIT", "No Collection")]))
+            self.assertEqual([g[0] for g in got], ["1", "0"])
+            for names in ([("D1TU1", "Tuesday 1")], [("D1TU1", "Tuesday 1"), ("D2NIT", "Friday 1")], [("D1TU1", "Tuesday 1"), ("D2TU2", "No Collection")]):
+                with self.assertRaises(ValueError):
+                    surroundings.collection_areas(write(d, names))
+        whole = dbf_bytes(fields, [("A", "B")])
+        self.assertEqual(surroundings.dbf(whole), [{"AREA_LONG_": "A", "AREA_NAME": "B"}])
+        for bad in (b"", whole[:40], whole[:-1]):
+            with self.assertRaises(ValueError):
+                surroundings.dbf(bad)
+
+    def test_census(self):
+        rows = census_rows((7, 1000, 200, 400, 100, 300, 80000, 250, 500), (12, 3000, 300, 0, 0, 10, 60000, 30, 1500))
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, "c.xlsx")
+            xlsx(p, rows)
+            got = surroundings.census(p)
+            self.assertEqual(set(got), {"7", "12"})
+            self.assertEqual(got["7"], {"people": 1000, "older": 200, "homes": 400, "detached": 100, "households": 400, "renters": 300,
+                                        "income": 80000, "speakers": 1000, "language": 250, "residents": 1000, "born_abroad": 500})
+            f = surroundings.neighbourhood_facts(got["7"], 2.0)
+            self.assertEqual(f, {"density": 500, "older": 0.2, "detached": 0.25, "income": 80000, "renters": 0.75, "language": 0.25, "born_abroad": 0.5})
+            f = surroundings.neighbourhood_facts(got["12"], 2.0)       # no homes counted: not known, and no division by zero
+            self.assertEqual((f["detached"], f["renters"], f["older"]), (None, None, 0.1))
+            xlsx(p, rows, skip=("B5",))                                 # a gap in a row must not shift the others
+            got = surroundings.census(p)
+            self.assertEqual((got["7"]["older"], got["12"]["older"]), (None, 300))
+            for bad in (rows[:4] + rows[5:], rows[1:2] + rows, rows + [rows[2]], rows[:1] + rows[2:]):
+                xlsx(p, bad)                                            # a line gone, the heading twice, a table twice, no heading
+                with self.assertRaises(ValueError):
+                    surroundings.census(p)
+            with zipfile.ZipFile(p, "w") as z:
+                z.writestr("xl/sharedStrings.xml", "<!DOCTYPE a [<!ENTITY b 'c'>]><sst/>")
+            with self.assertRaises(ValueError):
+                surroundings.census(p)
+        self.assertIsNone(surroundings.neighbourhood_facts(dict.fromkeys(surroundings.CENSUS, 5), 0.0)["density"])   # an area without any size
+        self.assertEqual([surroundings.column(c) for c in ("A1", "Z9", "AA1", "FC30")], [1, 26, 27, 159])
+
+    def test_area(self):
+        square = lambda a, b: [(a, a), (b, a), (b, b), (a, b), (a, a)]
+        self.assertAlmostEqual(surroundings.area([[square(0, 2000), square(500, 1500)[::-1]], [square(5000, 6000)]]), 4 - 1 + 1)
+
+    def test_other_requests(self):
+        row = lambda a, b, kind, office="Transportation Services,Road Operations", year=2015: \
+            f"{year}-05-01 08:00:00.0000000,Closed,Intersection,{a},{b},Ward (01),{kind},{office}\r\n"
+        count = collections.Counter()
+        surroundings.other_requests(
+            HEAD + row("Main St", "Side Rd", "Road - Pot hole") + row("Side  Rd", "MAIN ST", "Signs")
+            + row("Main St", "Side Rd", "CADAVER WILDLIFE", "Municipal Licensing & Standards,Toronto Animal Services")
+            + row("Main St", "Side Rd", "SERVICES PROT CUST", "Municipal Licensing & Standards,Toronto Animal Services")   # nothing in its name says so
+            + row("Main St", "Side Rd", "Dead Animal On Expressway") + row("Main St", "Side Rd", "Dogs off Leash")
+            + row("Main St", "Side Rd", "Staff Service Complaint", "311,Operations")
+            + row("Main St", "Side Rd", "Staff Service, Complaint", "311,Operations")                                      # shifted by a comma
+            + row("Main St", "Side Rd", "Raccoon Removal, Dead")
+            + row("Main St", "Side Rd", "Road - Pot hole", year=2016) + row("Main St", "", "Road - Pot hole")
+            + row("Far Rd", "Side Rd", "Prohibited Waste", "Solid Waste,Transfer, Disposal")                               # a comma too many
+            + "2015-05-01 08:00:00.0000000,Closed,M4L,,,Ward (01),Noise,MLS,X\r\n2015-05-01,Closed\r\n", 2015, count)
+        self.assertEqual(count, {("MAIN ST", "SIDE RD"): 2, ("FAR RD", "SIDE RD"): 1})
+        with self.assertRaises(ValueError):
+            surroundings.other_requests("a,b\r\n", 2015, count)
+
+    def test_sharing_streets_and_limits(self):
+        idx = {("A", "B"): [(43.7, -79.4, True, "1"), (43.7001, -79.4, True, "2")], ("A", "C"): [(43.7, -79.4, True, "1"), (43.8, -79.4, True, "3")],
+               ("A", "D"): [(43.7, -79.4, True, "9")]}
+        got, lost = surroundings.spread_requests({("A", "B"): 4, ("A", "C"): 5, ("A", "D"): 6, ("A", "E"): 7}, idx, {"1", "2", "3"})
+        self.assertEqual((dict(got), lost), ({"1": 2, "2": 2}, 18))        # two places far apart, one not compared, one unknown
+        got, _ = surroundings.spread_requests({("A", "B"): 4}, idx, {"2"})
+        self.assertEqual(dict(got), {"2": 4})
+        line = lambda i, a, b, kind="Local": {"CENTRELINE_ID": i, "FROM_INTERSECTION_ID": a, "TO_INTERSECTION_ID": b, "FEATURE_CODE_DESC": kind}
+        streets = [line("1", "10", "11", "Major Arterial"), line("1", "10", "11", "Major Arterial"), line("2", "10", "12"), line("3", "10", "10"),
+                   line("4", "10", "13", "Laneway"), line("5", "10", "13", "Trail"), line("6", "11", "", "Minor Arterial")]
+        self.assertEqual(surroundings.street_ends(streets), {"10": 4, "11": 2, "12": 1})
+        self.assertEqual(surroundings.limits_at([{"id": "1", "before": "60"}, {"id": "6", "before": "50"}, {"id": "2", "before": ""}], streets),
+                         {"10": 60, "11": 60})
+
+    def city(self, d):
+        """Two intersections a kilometre apart, at (0, 0) and (1000, 0), and something of everything around them."""
+        os.makedirs(os.path.join(d, "raw"), exist_ok=True)
+
+        def write(name, header, rows):
+            with open(os.path.join(d, name), "w", newline="", encoding="utf-8") as fh:
+                csv.writer(fh).writerows([header, *rows])
+        spot = lambda *p: json.dumps({"type": "MultiPoint", "coordinates": [self.at(*p)]})
+        place = lambda i, x, cls, names, city: [i, f"{self.at(x, 0)[1]:.6f}", f"{self.at(x, 0)[0]:.6f}", cls, names, city]
+        write("crossings.csv", places.CROSSINGS, [
+            place("1", 0, "major arterial", 2, "major"), place("2", 1000, "local", 2, "minor"),
+            place("3", 500, "major arterial", 2, "pseudo"), place("4", 500, "local", 1, "minor"), place("5", 500, "expressway", 2, "major")])
+        write("traffic.csv", traffic.OUT, [["1", "major arterial", "NOT TO BE READ", "12.5", "30000", "144", "1600", "80", "8R", "major"],
+                                           ["2", "local", "NOT TO BE READ", "500.0", "", "31", "", "", "", "minor"]])
+        write("limits.csv", ["id", "before"], [["s1", "60"], ["s2", ""]])
+        write("raw/centreline.csv", ["CENTRELINE_ID", "FROM_INTERSECTION_ID", "TO_INTERSECTION_ID", "FEATURE_CODE_DESC"], [
+            ["s1", "1", "2", "Major Arterial"], ["s2", "9", "1", "Major Arterial"], ["s3", "1", "8", "Local"], ["s4", "1", "7", "Laneway"]])
+        write("raw/intersections.csv", ["INTERSECTION_ID", "INTERSECTION_DESC", "CLASSIFICATION_DESC", "geometry"], [
+            ["1", "Main St / Side Rd", "Major-Single Level", spot(0, 0)], ["2", "Main St / Far Rd", "Minor-Single Level", spot(1000, 0)]])
+        with zipfile.ZipFile(os.path.join(d, "raw", "trees.zip"), "w") as z:
+            z.writestr("t.shp", shp_bytes([[self.box(0, -400, 400, 400)]]))                # east of the first one
+        write("raw/green_spaces.csv", ["AREA_CLASS", "geometry"], [
+            ["Park", self.area((600, -400, 1400, 400))], ["Traffic Island", self.area((-300, -300, 300, 300))], ["Meadow", self.area((-300, -300, 300, 300))]])
+        write("raw/zoning.csv", ["ZN_ZONE", "geometry"], [
+            ["RD", self.area((-400, -400, 0, 400))], ["CR", self.area((0, -400, 400, 400))], ["O", self.area((600, -400, 1400, 400))], ["XX", self.area((0, 0, 9, 9))]])
+        write("raw/water.csv", ["geometry"], [[self.area((-50, 100, 50, 200))]])
+        write("raw/structures.csv", ["STR_USE", "CATEGORY", "LOC_DESC", "geometry"], [
+            ["Culvert", "City Transportation Services", "Main Street over Little Creek", spot(0, 60)],
+            ["Road Bridge", "City Transportation Services", "Main Street over CNR", spot(1000, 10)]])
+        write("raw/litter_bins.csv", ["STATUS", "geometry"], [
+            ["Existing", spot(10, 0)], ["Existing", spot(0, 240)], ["Existing", spot(0, 260)], ["Temporarily Removed", spot(5, 0)]])
+        with zipfile.ZipFile(os.path.join(d, "raw", "daytime_collection.zip"), "w") as z:
+            z.writestr("a.shp", shp_bytes([[self.box(-900, -900, 500, 900)], [self.box(500, -900, 1900, 900)]]))
+            z.writestr("a.dbf", dbf_bytes([("AREA_LONG_", 20), ("AREA_NAME", 30)], [("D1NIT", "No Collection"), ("D1TU1", "Tuesday 1")]))
+        halves = [self.area((-1000, -1000, 200, 1000)), self.area((200, -1000, 2000, 1000))]
+        write("raw/wards.csv", ["AREA_SHORT_CODE", "geometry"], [["03", halves[0]], ["11", halves[1]]])
+        write("raw/neighbourhoods.csv", ["AREA_LONG_CODE", "geometry"], [["007", halves[0]], ["012", halves[1]]])
+        xlsx(os.path.join(d, "raw", "census.xlsx"), census_rows((7, 2400, 240, 400, 100, 300, 80000, 600, 1200), (12, 3600, 300, 500, 0, 10, 60000, 0, 0)))
+        for year in surroundings.YEARS:
+            with zipfile.ZipFile(os.path.join(d, "raw", f"sr{year}.zip"), "w") as z:
+                z.writestr("a.csv", HEAD + f"{year}-05-01 08:00:00.0000000,Closed,Intersection,Main St,Side Rd,Ward A,Road - Pot hole,T,R\r\n"
+                           f"{year}-05-01 08:00:00.0000000,Closed,Intersection,Main St,Far Rd,Ward A,CADAVER WILDLIFE,MLS,Toronto Animal Services\r\n"
+                           f"{year}-05-01 08:00:00.0000000,Closed,Intersection,Main St,Gone Rd,Ward A,Signs,T,R\r\n")
+
+    def test_a_small_city(self):
+        with tempfile.TemporaryDirectory() as d:
+            self.city(d)                              # without data/dead_animals.csv: the reports aren't needed
+            kept = surroundings.table(os.path.join(d, "traffic.csv"), ["id", "ravine_m"])
+            self.assertEqual(kept[0], {"id": "1", "ravine_m": "12.5"})                     # and the count of events isn't kept
+            code, out, err = run(surroundings, d)
+            self.assertEqual(code, 0, err)
+            with open(os.path.join(d, "surroundings.csv"), newline="") as fh:
+                rows = list(csv.DictReader(fh))
+            self.assertEqual(list(rows[0]), surroundings.OUT)
+            self.assertEqual([r["id"] for r in rows], ["1", "2"])
+            one, two = rows
+            same = lambda r, **want: self.assertEqual({k: r[k] for k in want}, want)
+            same(one, ward="3", near_wards="11", neighbourhood="7", road_class="major arterial", streets="3", ravine_m="12.5",
+                 day_volume="30000", speed85="", vehicles_h="200", walkers_h="10", limit="60", bins="2", daytime="0", requests="8",
+                 detached="0.25", income="80000", renters="0.75", older="0.1", language="0.25", born_abroad="0.5", density="1000",
+                 green="0", zone_flats="0", zone_work="0")
+            same(two, ward="11", near_wards="", neighbourhood="12", streets="1", ravine_m="500", day_volume="", speed85="31", vehicles_h="",
+                 walkers_h="", limit="60", bins="0", daytime="1", requests="0", trees="0", green="1", zone_houses="0", zone_shops="0",
+                 water_m="500", passage_m="500", detached="0", density="1000")
+            for k, want in (("trees", 0.5), ("zone_houses", 0.5), ("zone_shops", 0.5)):
+                self.assertAlmostEqual(float(one[k]), want, delta=0.03)
+            self.assertAlmostEqual(float(one["water_m"]), 100, delta=0.2)
+            self.assertAlmostEqual(float(one["passage_m"]), 60, delta=0.2)
+            self.assertIn("16 other 311 requests at intersections, 2013-2020; 8 of them at names or places that aren't compared", out)
+            self.assertIn("left out: green space Meadow", err)
+            self.assertIn("left out: zone XX", err)
+            self.assertNotIn("Traffic Island", err)
+
+    def test_says_what_is_missing(self):
+        with tempfile.TemporaryDirectory() as d:
+            self.city(d)
+            self.assertEqual(run(surroundings, "--nope", d)[0], 1)
+            path = os.path.join(d, "traffic.csv")
+            with open(path) as fh:
+                lines = fh.readlines()
+            with open(path, "w") as fh:
+                fh.writelines(lines[:2])
+            code, _, err = run(surroundings, d)
+            self.assertEqual(code, 1)
+            self.assertIn("traffic.csv lacks 1 of the 2 intersections", err)
+            with open(path, "w") as fh:
+                fh.write("id,ravine_m\n")
+            self.assertIn("traffic.csv has no column day_volume", run(surroundings, d)[2])
+            os.remove(os.path.join(d, "raw", "trees.zip"))
+            self.assertEqual(run(surroundings, d)[0], 1)
+            self.assertFalse(os.path.exists(os.path.join(d, "surroundings.csv")))
+
+
 class Fetch(unittest.TestCase):
     def test_records_from_a_stream(self):
         items = [{"a": "x, [1] é", "b": [1, {"c": 2}]}, {"a": 'say "value": [', "b": []}, {"n": 3}]
@@ -2204,7 +2488,35 @@ class Fetch(unittest.TestCase):
                 f.write("_id,NAME\n" + "1,x\n" * 1000)
             self.assertFalse(fetch.usable(p, "csv:geometry"))   # no geometry column
             self.assertTrue(fetch.usable(p, "csv:NAME"))
+            with open(p, "w") as f:
+                f.write("_id,geometry\n" + "1,x\n" * 25)
+            self.assertTrue(fetch.usable(p, "csv:geometry:25"))   # a table known to be short: the wards
+            self.assertFalse(fetch.usable(p, "csv:geometry:26") or fetch.usable(p, "csv:geometry"))
             self.assertFalse(fetch.usable(os.path.join(d, "missing"), "csv:geometry"))
+
+    def test_a_download_cut_off(self):
+        class Answer(io.BytesIO):
+            headers = {}
+
+        class Opener:
+            def open(self, req, timeout):
+                return answer
+        real, url = fetch.OPENER, "https://ckan0.cf.opendata.inter.prod-toronto.ca/x"
+        fetch.OPENER = Opener()
+        try:
+            for said, good in (("5", True), (None, True), ("9", False)):
+                answer = Answer(b"12345")
+                answer.headers = {"Content-Length": said} if said else {}
+                if good:
+                    self.assertEqual(fetch.get(url, 5), b"12345")
+                else:
+                    with self.assertRaisesRegex(ValueError, "got 5 of 9 bytes"):
+                        fetch.get(url, 5)
+            answer = Answer(b"123456")
+            with self.assertRaisesRegex(ValueError, "larger than"):
+                fetch.get(url, 5)
+        finally:
+            fetch.OPENER = real
 
     def test_check_refuses_other_hosts(self):
         fetch.check("https://ckan0.cf.opendata.inter.prod-toronto.ca/x")

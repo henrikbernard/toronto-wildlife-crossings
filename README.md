@@ -131,8 +131,9 @@ Run them in this order:
 
 - `python3 -I tools/fetch` downloads the yearly 311 files and the map background
   (intersections, street centrelines, ravine areas), the traffic counts, the city's
-  bridges and culverts, its council districts and the speed limits in its by-law into
-  `data/raw/` (about 160 MB; not in git). For the speed limits it reads through a file of
+  bridges and culverts, its council districts, the speed limits in its by-law, and what lies
+  around the intersections (woods, parks, water, zoning, litter bins, garbage collection,
+  wards, the census) into `data/raw/` (about 290 MB; not in git). For the speed limits it reads through a file of
   over 1 GB, which takes a minute or more.
 - `python3 -I tools/extract` writes all dead-animal requests into `data/dead_animals.csv`,
   those about sick or injured animals into `data/sick_animals.csv`, and warns if a request
@@ -163,6 +164,9 @@ Run them in this order:
 - `python3 -I tools/sickness` asks whether deaths on big roads rise and fall with the waves of
   sickness among the city's wildlife, as deaths at addresses do. It too prints the answer only
   with `--reveal`. Its checks take half an hour on 16 processors.
+- `python3 -I tools/surroundings` measures what lies around each intersection: trees, water,
+  food, traffic, people (`data/surroundings.csv`). It only measures. The reports of dead
+  animals have no part in it; comparing comes later, by the plan of 2026-12-23 in FINDINGS.md.
 - `python3 -I tools/map` builds the data files for the map page in `map/`.
 - `python3 -I test/test_tools.py` runs the tests.
 

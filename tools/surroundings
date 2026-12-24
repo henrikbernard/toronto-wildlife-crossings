@@ -1,0 +1,544 @@
+#!/usr/bin/env python3
+"""What lies around each intersection: trees, water, food, traffic, people.
+
+Usage: python3 -I tools/surroundings [data_dir]      (default: data)
+Reads  data/crossings.csv (tools/places), data/traffic.csv (tools/traffic) and data/limits.csv
+       (tools/limits), and from data/raw/ the city's files listed in tools/fetch
+Writes data/surroundings.csv, one row per intersection where streets meet: every one the city
+       classes as Major or Minor, with two or more street names, on anything from a local street
+       to a major arterial. Whether anything was ever reported there makes no difference.
+
+This only measures. No report of a dead animal has any part in it: the yearly 311 files contain
+them and they are thrown out, and of traffic.csv, which has a column with their number, only the
+other columns are kept. What the numbers have to do with the animals is for another tool, by the
+plan in FINDINGS.md (2026-12-23).
+
+An empty cell means "not known", never zero. Distances are capped at 500 m, as in tools/ravines.
+"Within 250 m" is a circle around the intersection, measured in squares of 10 m.
+
+  id, road_class   as in crossings.csv
+  ward             the city ward it lies in, and near_wards: the others within 300 m
+  neighbourhood    the city's number for the neighbourhood it lies in (158 of them)
+Road
+  streets          how many ends of street meet there: 3 at a T, 4 at a crossing. Lanes and trails don't count
+  ravine_m         metres to the nearest protected ravine area
+Cars
+  day_volume       vehicles a day on the main street, where counted
+  speed85          the speed 85% of them keep to, km/h, where measured. Over 100 counts as not known:
+                   the file has 144 on a residential street, and that is a broken counter
+  vehicles_h       vehicles an hour through the intersection itself, where counted
+  limit            the highest speed limit on the arterials meeting there, on 2019-06-30. Not known
+                   for smaller streets: the by-law file was only worked through for arterials
+Shelter
+  trees            share of the circle that is wooded (the city's map of 2019). It draws woods and
+                   groups of trees, 47 square kilometres in all, not single trees in streets and yards
+  green            share of the circle that is park, cemetery, golf course, hydro corridor or other
+                   open land. Yards, squares, traffic islands and planters are left out
+  water_m          metres to the nearest river, creek, pond or the lake
+  passage_m        metres to the nearest bridge or large culvert over water or a valley (tools/passages)
+Food
+  bins             the city's litter bins within 250 m, without those marked as removed
+  detached         share of the neighbourhood's homes that are detached houses (census 2021)
+  zone_houses, zone_flats, zone_shops, zone_work
+                   share of the circle zoned for houses, for apartment buildings, for shops
+                   (with or without homes above), and for industry and offices
+  daytime          1 if household garbage is collected by day, 0 if by night
+People
+  requests         other 311 requests naming the intersection, 2013 to 2020: potholes, signs, litter.
+                   Nothing about animals, dead or alive, and nothing that 311 handles itself: those
+                   are comments on the service, filed at the city's own offices (6,000 of them at King
+                   and John). If two streets meet at several places close together, a request is
+                   shared equally between them, as the reports are
+  walkers_h        pedestrians an hour, where counted. Counts last 8 or 14 hours, so they are only
+                   roughly comparable
+  and for the whole neighbourhood, from the census of 2021:
+  density          people per square kilometre
+  older            share aged 65 or over
+  income           median household income in 2020, dollars
+  renters          share of households that rent
+  language         share who mostly speak a language other than English or French at home
+  born_abroad      share who are immigrants in the census's sense
+The last six say something about an area with thousands of people in it, and nothing about anyone
+who lives at the intersection.
+"""
+import array, collections, csv, importlib.machinery, importlib.util, io, itertools, json, math, os, re, statistics, struct, sys, zipfile
+import xml.etree.ElementTree as ElementTree
+
+sys.dont_write_bytecode = True
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)        # -I leaves the script's folder off the path
+from lib import RANK, STREETS, read_shp  # noqa: E402
+
+
+def sibling(name):
+    loader = importlib.machinery.SourceFileLoader(name, os.path.join(HERE, name))
+    spec = importlib.util.spec_from_loader(name, loader)
+    mod = importlib.util.module_from_spec(spec)
+    loader.exec_module(mod)
+    return mod
+
+
+extract, places, ravines, passages = (sibling(n) for n in ("extract", "places", "ravines", "passages"))
+xy, in_city, CAP = ravines.xy, ravines.in_city, ravines.CAP
+
+ROADS = ("major arterial", "minor arterial", "collector", "local")
+REACH = 250.0                 # the circle, metres
+SIDE = 10.0                   # the squares it is measured in
+WARD_M = 300.0                # wards this close count as near
+YEARS = range(2013, 2021)     # the years the model learns from
+HOURS = {"14": 14, "8R": 8, "8S": 8}
+FASTEST = 100                 # km/h; no street here has a limit over 80
+MAX_PART = 256 * 1024 * 1024  # refuse a part of a zip that claims to unpack to more
+GREEN = {"Park", "OTHER_HYDRO", "OTHER_GOLFCOURSE", "OTHER_CEMETERY", "OTHER_CITY", "OTHER_TRCA", "OTHER_PROVINCIAL_FEDERAL",
+         "Golf Course", "Open Green Space", "Hydro Field/Utility Corridor", "Cemetery", "Orphaned Space", "OTHER_UNKNOWN"}
+NOT_GREEN = {"Building Grounds", "OTHER_ROAD", "Civic Centre Square", "Traffic Island", "Boulevard", "Cul de Sac"}
+ZONES = {"zone_houses": {"R", "RD", "RS", "RT", "RM"}, "zone_flats": {"RA", "RAC"},
+         "zone_shops": {"CR", "CRE", "CL"}, "zone_work": {"E", "EL", "EH", "EO"}}
+OTHER_ZONES = {"O", "ON", "OR", "OG", "OC", "OM", "I", "IH", "IE", "IS", "IPW", "UT"}   # open space, institutions, utilities
+ANIMAL = re.compile(r"animal|wildlife|cadaver|\bdead\b|\binjured\b|raccoon|skunk|squirrel|coyot|\bbirds?\b|\bdogs?\b|\bcats?\b"
+                    r"|\bbees\b|\bleash\b|\bstoop\b", re.I)
+OUT = ["id", "ward", "near_wards", "neighbourhood", "road_class", "streets", "ravine_m",
+       "day_volume", "speed85", "vehicles_h", "limit", "trees", "green", "water_m", "passage_m",
+       "bins", "detached", *ZONES, "daytime",
+       "requests", "walkers_h", "density", "older", "income", "renters", "language", "born_abroad"]
+# the census rows: the exact "Total" line of a table, and the line wanted below it (None: the total itself)
+SAMPLE = " - 25% sample data"
+AGE = "Total - Age groups of the population" + SAMPLE
+HOMES = "Total - Occupied private dwellings by structural type of dwelling" + SAMPLE
+TENURE = "Total - Private households by tenure" + SAMPLE
+INCOME = "Total - Income statistics for private households" + SAMPLE
+SPOKEN = "Total - Language spoken most often at home for the population in private households" + SAMPLE
+CAME = "Total - Immigrant status and period of immigration for the population in private households" + SAMPLE
+CENSUS = {
+    "people": (AGE, None), "older": (AGE, "65 years and over"),
+    "homes": (HOMES, None), "detached": (HOMES, "Single-detached house"),
+    "households": (TENURE, None), "renters": (TENURE, "Renter"),
+    "income": (INCOME, "Median total income of household in 2020 ($)"),
+    "speakers": (SPOKEN, None), "language": (SPOKEN, "Non-official languages"),
+    "residents": (CAME, None), "born_abroad": (CAME, "Immigrants"),
+}
+
+
+def number(text):
+    """A finite float from a cell, or None for blanks and junk."""
+    try:
+        v = float(text)
+    except (TypeError, ValueError):
+        return None
+    return v if math.isfinite(v) else None
+
+
+def table(path, needs):
+    """Rows of a CSV as dicts of these columns and no others, after checking that it has them."""
+    with open(path, newline="", encoding="utf-8-sig") as fh:
+        rd = csv.DictReader(fh)
+        missing = [c for c in needs if c not in (rd.fieldnames or [])]
+        if missing:
+            raise ValueError(f"{os.path.basename(path)} has no column {', '.join(missing)}")
+        return [{c: r[c] for c in needs} for r in rd]
+
+
+def metres(rings):
+    """Rings of (lon, lat) as rings of (x, y) in metres. One with a point far outside the city is dropped."""
+    return [[xy(p[1], p[0]) for p in ring] for ring in rings if all(in_city(p[0], p[1]) for p in ring)]
+
+
+def shapes(row):
+    """The polygons of a row of one of the city's tables, each a list of rings in metres."""
+    g = json.loads(row["geometry"])
+    if g["type"] not in ("Polygon", "MultiPolygon"):
+        raise ValueError(f"a {g['type']} where an area was expected")
+    return [r for r in (metres(rings) for rings in ([g["coordinates"]] if g["type"] == "Polygon" else g["coordinates"])) if r]
+
+
+def points(row):
+    g = json.loads(row["geometry"])
+    return [xy(p[1], p[0]) for p in ([g["coordinates"]] if g["type"] == "Point" else g["coordinates"]) if in_city(p[0], p[1])]
+
+
+class Grid:
+    """The city in squares of SIDE metres: which of them, by their centre, lie in some set of areas."""
+
+    def __init__(self, x0, y0, x1, y1):
+        self.x0, self.y0 = x0, y0
+        self.w, self.h = int((x1 - x0) // SIDE) + 1, int((y1 - y0) // SIDE) + 1
+        if not (0 < self.w < 65536 and 0 < self.h < 65536):    # a row's running total has to fit 16 bits
+            raise ValueError("the intersections don't lie in one city")
+        self.rows = [bytearray(self.w) for _ in range(self.h)]
+        self.sums = None
+
+    def first(self, v, start):
+        """The first square whose centre is at v or after it."""
+        return math.ceil((v - start) / SIDE - 0.5)
+
+    def add(self, rings):
+        """Mark one area. Even-odd over its rings, so a hole in it stays unmarked."""
+        cuts = collections.defaultdict(list)
+        for ring in rings:
+            for (ax, ay), (bx, by) in zip(ring, ring[1:] + ring[:1]):
+                if ay > by:
+                    ax, ay, bx, by = bx, by, ax, ay
+                for j in range(max(0, self.first(ay, self.y0)), min(self.h, self.first(by, self.y0))):
+                    cuts[j].append(ax + (self.y0 + (j + 0.5) * SIDE - ay) * (bx - ax) / (by - ay))
+        for j, xs in cuts.items():
+            xs.sort()
+            for a, b in zip(xs[::2], xs[1::2]):
+                i, k = max(0, self.first(a, self.x0)), min(self.w, self.first(b, self.x0))
+                if i < k:
+                    self.rows[j][i:k] = b"\1" * (k - i)
+        self.sums = None
+
+    def share(self, x, y, reach):
+        """How much of the circle around (x, y) is marked, 0 to 1."""
+        if self.sums is None:
+            self.sums = [array.array("H", itertools.accumulate(r, initial=0)) for r in self.rows]
+        got = n = 0
+        for j in range(self.first(y - reach, self.y0), self.first(y + reach, self.y0) + 1):
+            dy = self.y0 + (j + 0.5) * SIDE - y
+            if abs(dy) > reach:
+                continue
+            half = math.sqrt(reach * reach - dy * dy)
+            i, k = self.first(x - half, self.x0), math.floor((x + half - self.x0) / SIDE - 0.5) + 1
+            if i >= k:
+                continue
+            n += k - i
+            if 0 <= j < self.h:
+                got += self.sums[j][min(max(k, 0), self.w)] - self.sums[j][min(max(i, 0), self.w)]
+        return got / n
+
+
+class Regions:
+    """Named areas: which one a point lies in, and which are close to it."""
+
+    def __init__(self, named):
+        self.all = []
+        for name, polygons in named:
+            pts = [p for rings in polygons for ring in rings for p in ring]
+            if not pts:
+                raise ValueError(f"area {name} has no outline")
+            box = (min(p[0] for p in pts), min(p[1] for p in pts), max(p[0] for p in pts), max(p[1] for p in pts))
+            self.all.append((name, ravines.Areas(polygons), box))
+
+    def near(self, x, y, reach):
+        """[(metres, name)] of the areas within reach (less than CAP), nearest first; 0 inside one."""
+        got = []
+        for name, areas, (x0, y0, x1, y1) in self.all:
+            if x0 - reach <= x <= x1 + reach and y0 - reach <= y <= y1 + reach:
+                d = areas.distance(x, y)
+                if d <= reach and d < CAP:
+                    got.append((d, name))
+        return sorted(got)
+
+    def at(self, x, y):
+        """The area a point lies in. One just outside all of them (on the shore, say) gets the nearest."""
+        got = self.near(x, y, WARD_M)
+        return got[0][1] if got else None
+
+
+class Spots:
+    """Points, and how many lie within REACH."""
+
+    def __init__(self, pts):
+        self.cells = collections.defaultdict(list)
+        for x, y in pts:
+            self.cells[(int(x // REACH), int(y // REACH))].append((x, y))
+
+    def count(self, x, y):
+        cx, cy = int(x // REACH), int(y // REACH)
+        return sum(1 for i in (cx - 1, cx, cx + 1) for j in (cy - 1, cy, cy + 1)
+                   for px, py in self.cells.get((i, j), ()) if math.hypot(px - x, py - y) <= REACH)
+
+
+def dbf(data):
+    """The table that comes with a shapefile, as dicts of text."""
+    if len(data) < 33:
+        raise ValueError("not a dbf table")
+    n, head, width = struct.unpack("<IHH", data[4:12])
+    if head + n * width > len(data):
+        raise ValueError("a dbf table that is cut off")
+    fields, at = [], 32
+    while at + 32 <= head and data[at] != 13:
+        fields.append((data[at:at + 11].split(b"\0")[0].decode("ascii", "replace"), data[at + 16]))
+        at += 32
+    if width != 1 + sum(w for _, w in fields):
+        raise ValueError("a dbf table that isn't what its header says")
+    out = []
+    for i in range(n):
+        at, row = head + i * width + 1, {}
+        for name, w in fields:
+            row[name] = data[at:at + w].decode("latin-1").strip()
+            at += w
+        out.append(row)
+    return out
+
+
+def collection_areas(path):
+    """[("1" by day or "0" by night, polygons)] from the city's map of garbage collection. The
+    parts with no collection by day are in it as well; their code ends in NIT, and they are done at night."""
+    outlines = read_shp(path)
+    with zipfile.ZipFile(path) as z:
+        names = [n for n in z.namelist() if n.lower().endswith(".dbf")]
+        if len(names) != 1:
+            raise ValueError("expected one .dbf in the map of garbage collection")
+        if z.getinfo(names[0]).file_size > MAX_PART:
+            raise ValueError("the map of garbage collection unpacks to more than expected")
+        rows = dbf(z.read(names[0]))
+    if len(rows) != len(outlines):
+        raise ValueError("the map of garbage collection has a different number of outlines and names")
+    out = []
+    for rings, r in zip(outlines, rows):
+        night = r["AREA_NAME"].lower() == "no collection"
+        if night != r["AREA_LONG_"].upper().endswith("NIT"):
+            raise ValueError(f"garbage collection area {r['AREA_LONG_']} ({r['AREA_NAME']}): by day or by night?")
+        out.append(("0" if night else "1", [metres(rings)]))
+    return out
+
+
+def column(ref):
+    """"AB12" -> 28: the column of a spreadsheet cell, counted from 1."""
+    n = 0
+    for ch in re.match(r"[A-Z]+", ref).group():
+        n = n * 26 + ord(ch) - 64
+    return n
+
+
+def census(path):
+    """{neighbourhood number: {name: number or None}} for the lines in CENSUS."""
+    ns = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
+
+    def part(z, name):
+        if z.getinfo(name).file_size > MAX_PART:
+            raise ValueError("the census file unpacks to more than expected")
+        data = z.read(name)
+        if b"<!DOCTYPE" in data or b"<!ENTITY" in data:
+            raise ValueError("the census file isn't a plain spreadsheet")
+        return ElementTree.fromstring(data)
+
+    with zipfile.ZipFile(path) as z:
+        words = ["".join(t.text or "" for t in s.iter(ns + "t")) for s in part(z, "xl/sharedStrings.xml").iter(ns + "si")]
+        rows = []
+        for row in part(z, "xl/worksheets/sheet1.xml").iter(ns + "row"):
+            cells = {}
+            for c in row.iter(ns + "c"):
+                v = c.find(ns + "v")
+                if v is not None and v.text is not None:
+                    cells[column(c.get("r"))] = words[int(v.text)] if c.get("t") == "s" else v.text
+            rows.append((cells.pop(1, "").strip(), cells))
+    heads = [cells for label, cells in rows if label == "Neighbourhood Number"]
+    if len(heads) != 1:
+        raise ValueError("the census file doesn't say which column is which neighbourhood")
+    out = {at: {} for at in heads[0]}
+    for name, (total, line) in CENSUS.items():
+        starts = [i for i, (label, _) in enumerate(rows) if label == total]
+        if len(starts) != 1:
+            raise ValueError(f"the census file has {len(starts)} tables named {total!r}")
+        i = starts[0]
+        if line is not None:
+            i += 1
+            while i < len(rows) and rows[i][0] != line and not rows[i][0].startswith("Total - "):
+                i += 1
+            if i == len(rows) or rows[i][0] != line:
+                raise ValueError(f"the census file has no line {line!r} under {total!r}")
+        for at in out:
+            out[at][name] = number(rows[i][1].get(at))
+    return {str(int(float(heads[0][at]))): got for at, got in out.items()}
+
+
+def neighbourhood_facts(lines, km2):
+    """The census columns of one neighbourhood."""
+    def part(a, b):
+        a, b = lines[a], lines[b]
+        return None if a is None or not b else a / b
+    return {"density": None if lines["people"] is None or not km2 else lines["people"] / km2, "older": part("older", "people"),
+            "detached": part("detached", "homes"), "income": lines["income"], "renters": part("renters", "households"),
+            "language": part("language", "speakers"), "born_abroad": part("born_abroad", "residents")}
+
+
+def area(polygons):
+    """Square kilometres. The first ring of a polygon is its outline, the others are holes."""
+    def ring(pts):
+        return abs(sum(ax * by - bx * ay for (ax, ay), (bx, by) in zip(pts, pts[1:] + pts[:1]))) / 2
+    return sum(ring(p[0]) - sum(ring(h) for h in p[1:]) for p in polygons) / 1e6
+
+
+def other_requests(text, year, count):
+    """Add to count, by pair of streets, one year's 311 requests that name an intersection and
+    have nothing to do with animals: neither the kind of request nor the office that handles it.
+    What 311 handles itself is about the service, not about the place."""
+    rd = csv.reader(io.StringIO(text, newline=""))
+    head = [h.strip() for h in next(rd, [])]
+    if head != extract.HEADER:
+        raise ValueError(f"unexpected columns: {head}")
+    for r in rd:
+        if len(r) < len(extract.HEADER) or r[0][:4] != str(year) or any("\n" in x or "\r" in x for x in r):
+            continue
+        a, b = sorted((extract.squash(r[3]).upper(), extract.squash(r[4]).upper()))
+        if a and b and "311" not in [x.strip() for x in r[7:]] and not ANIMAL.search(" ".join(r[6:])):
+            count[(a, b)] += 1
+
+
+def spread_requests(count, idx, compared):
+    """({intersection id: requests}, how many could not be given to a compared intersection)."""
+    out, lost = collections.defaultdict(float), 0
+    for (a, b), n in count.items():
+        found = places.locate(a, b, idx)        # how the names matched comes first, the ids come last
+        good = sorted(set(found[-1].split()) & compared) if found[0] in ("one", "near") else []
+        if not good:
+            lost += n
+        for ident in good:
+            out[ident] += n / len(good)
+    return out, lost
+
+
+def street_ends(centreline):
+    """{intersection id: how many ends of street meet there}, lanes and trails left out."""
+    out, seen = collections.Counter(), set()
+    for r in centreline:
+        if r["CENTRELINE_ID"] in seen or RANK.get(r["FEATURE_CODE_DESC"], 0) < 2:
+            continue
+        seen.add(r["CENTRELINE_ID"])
+        out.update(i for i in (r["FROM_INTERSECTION_ID"], r["TO_INTERSECTION_ID"]) if i)
+    return out
+
+
+def limits_at(limit_rows, centreline):
+    """{intersection id: the highest limit, before most of them changed, on an arterial that ends there}."""
+    before = {r["id"]: number(r["before"]) for r in limit_rows}
+    out = {}
+    for r in centreline:
+        v = before.get(r["CENTRELINE_ID"])
+        if v is not None:
+            for ident in (r["FROM_INTERSECTION_ID"], r["TO_INTERSECTION_ID"]):
+                if ident:
+                    out[ident] = max(v, out.get(ident, v))
+    return out
+
+
+def show(v):
+    """A cell: empty for not known, else at most four places after the point."""
+    if v is None:
+        return ""
+    return f"{v:.4f}".rstrip("0").rstrip(".") if isinstance(v, float) else str(v)
+
+
+def main(argv):
+    if len(argv) > 2 or any(a.startswith("-") for a in argv[1:]):
+        print(__doc__, file=sys.stderr)
+        return 1
+    data = argv[1] if len(argv) > 1 else os.path.join(HERE, "..", "data")
+    raw = lambda name: os.path.join(data, "raw", name)
+    csv.field_size_limit(64 * 1024 * 1024)      # one area's outline is a long field
+    try:
+        rows = []
+        for r in table(os.path.join(data, "crossings.csv"), places.CROSSINGS):
+            if int(r["names"]) >= 2 and r["city_class"] in STREETS and r["road_class"] in ROADS:
+                rows.append({"id": r["id"], "road_class": r["road_class"], "at": xy(float(r["lat"]), float(r["lon"]))})
+        if not rows:
+            raise ValueError("crossings.csv lists no intersections of streets")
+        compared = {r["id"] for r in rows}
+        xs, ys = [r["at"][0] for r in rows], [r["at"][1] for r in rows]
+        box = (min(xs) - REACH - SIDE, min(ys) - REACH - SIDE, max(xs) + REACH + SIDE, max(ys) + REACH + SIDE)
+
+        centreline = table(raw("centreline.csv"), ["CENTRELINE_ID", "FROM_INTERSECTION_ID", "TO_INTERSECTION_ID", "FEATURE_CODE_DESC"])
+        ends = street_ends(centreline)
+        limit = limits_at(table(os.path.join(data, "limits.csv"), ["id", "before"]), centreline)
+        traffic = {r["id"]: r for r in table(os.path.join(data, "traffic.csv"), [
+            "id", "ravine_m", "day_volume", "speed85", "vehicles", "pedestrians", "count_kind"])}
+
+        layers = {name: Grid(*box) for name in ("trees", "green", *ZONES)}
+        for rings in read_shp(raw("trees.zip")):
+            layers["trees"].add(metres(rings))
+        strange = collections.Counter()
+        for r in table(raw("green_spaces.csv"), ["AREA_CLASS", "geometry"]):
+            if r["AREA_CLASS"] in GREEN:
+                for rings in shapes(r):
+                    layers["green"].add(rings)
+            elif r["AREA_CLASS"] not in NOT_GREEN:
+                strange[f"green space {r['AREA_CLASS']}"] += 1
+        for r in table(raw("zoning.csv"), ["ZN_ZONE", "geometry"]):
+            name = next((k for k, codes in ZONES.items() if r["ZN_ZONE"] in codes), None)
+            if name:
+                for rings in shapes(r):
+                    layers[name].add(rings)
+            elif r["ZN_ZONE"] not in OTHER_ZONES:
+                strange[f"zone {r['ZN_ZONE']}"] += 1
+
+        water = ravines.Areas([rings for r in table(raw("water.csv"), ["geometry"]) for rings in shapes(r)])
+        structures = passages.read_structures(raw("structures.csv"))[0]
+        bridges = [xy(lat, lon) for lat, lon, _, _ in structures]
+        bins = Spots([p for r in table(raw("litter_bins.csv"), ["STATUS", "geometry"]) if r["STATUS"] == "Existing" for p in points(r)])
+        collection = Regions(collection_areas(raw("daytime_collection.zip")))
+        wards = Regions([(str(int(r["AREA_SHORT_CODE"])), shapes(r)) for r in table(raw("wards.csv"), ["AREA_SHORT_CODE", "geometry"])])
+        outlines = [(str(int(r["AREA_LONG_CODE"])), shapes(r)) for r in table(raw("neighbourhoods.csv"), ["AREA_LONG_CODE", "geometry"])]
+        lines = census(raw("census.xlsx"))
+        if {n for n, _ in outlines} != set(lines):
+            raise ValueError("the census and the map don't have the same neighbourhoods")
+        facts = {n: neighbourhood_facts(lines[n], area(polygons)) for n, polygons in outlines}
+        hoods = Regions(outlines)
+
+        count = collections.Counter()
+        for year in YEARS:
+            other_requests(extract.read_text(raw(f"sr{year}.zip")), year, count)
+        idx = places.index(table(raw("intersections.csv"), ["INTERSECTION_ID", "INTERSECTION_DESC", "geometry"]), places.touching(centreline))[0]
+        requests, lost = spread_requests(count, idx, compared)
+    except (OSError, ValueError, KeyError, IndexError, TypeError, struct.error, csv.Error, zipfile.BadZipFile, ElementTree.ParseError) as e:
+        print(f"could not read the inputs: {e!r} (run tools/fetch, tools/places, tools/ravines, tools/traffic and tools/limits first)", file=sys.stderr)
+        return 1
+    missing = compared - set(traffic)
+    if missing:
+        print(f"traffic.csv lacks {len(missing)} of the {len(rows)} intersections: run tools/ravines and tools/traffic again", file=sys.stderr)
+        return 1
+
+    for r in rows:
+        x, y = r.pop("at")
+        t = traffic[r["id"]]
+        near = wards.near(x, y, WARD_M)
+        r["ward"] = near[0][1] if near else None
+        r["near_wards"] = " ".join(sorted((n for _, n in near[1:]), key=int))
+        r["neighbourhood"] = hoods.at(x, y)
+        r["streets"] = ends[r["id"]]
+        r["ravine_m"] = number(t["ravine_m"])
+        r["day_volume"], r["speed85"] = number(t["day_volume"]), number(t["speed85"])
+        if r["speed85"] is not None and r["speed85"] > FASTEST:
+            r["speed85"] = None
+        hours = HOURS.get(t["count_kind"])
+        for name, col in (("vehicles_h", "vehicles"), ("walkers_h", "pedestrians")):
+            v = number(t[col])
+            r[name] = v / hours if hours and v is not None else None
+        r["limit"] = limit.get(r["id"])
+        for name, grid in layers.items():
+            r[name] = grid.share(x, y, REACH)
+        r["water_m"] = water.distance(x, y)
+        r["passage_m"] = min([CAP] + [math.hypot(bx - x, by - y) for bx, by in bridges])
+        r["bins"] = bins.count(x, y)
+        r["daytime"] = collection.at(x, y)
+        r["requests"] = requests.get(r["id"], 0.0)
+        r.update(facts[r["neighbourhood"]] if r["neighbourhood"] else dict.fromkeys(
+            ("density", "older", "detached", "income", "renters", "language", "born_abroad")))
+    out = os.path.join(data, "surroundings.csv")
+    with open(out + ".part", "w", newline="", encoding="utf-8") as fh:
+        w = csv.writer(fh)
+        w.writerow(OUT)
+        w.writerows([show(r[c]) for c in OUT] for r in rows)
+    os.replace(out + ".part", out)
+
+    print(f"{len(rows)} intersections of streets")
+    print(f"{sum(count.values())} other 311 requests at intersections, {YEARS[0]}-{YEARS[-1]}; "
+          f"{lost} of them at names or places that aren't compared")
+    for what, n in sorted(strange.items()):
+        print(f"WARNING: {n} areas of a kind this tool doesn't know, left out: {what}", file=sys.stderr)
+    print(f"\n{'':14s} {'known':>6s} {'lowest':>10s} {'middle':>10s} {'highest':>10s}")
+    for c in OUT[5:]:
+        got = [float(r[c]) for r in rows if r[c] is not None]
+        if got:
+            print(f"{c:14s} {len(got) / len(rows):6.0%} {min(got):10.6g} {statistics.median(got):10.6g} {max(got):10.6g}")
+        else:
+            print(f"{c:14s} {0:6.0%}")
+    per = collections.Counter(r["ward"] for r in rows)
+    print("\nintersections per ward: " + ", ".join(f"{w or 'none'}: {n}" for w, n in sorted(per.items(), key=lambda kv: int(kv[0] or 0))))
+    print("wrote", out)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))
