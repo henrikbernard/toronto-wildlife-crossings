@@ -1,0 +1,639 @@
+#!/usr/bin/env python3
+"""What makes a place bad? Predict an intersection's dead animals from its surroundings alone.
+
+Usage: python3 -I tools/explain [--reveal | --open] [--cities N] [--size X] [--boot N] [data_dir]
+       (defaults: 16 invented cities of each kind, effects in them of size 1, 2000 resamples, data)
+Reads  data/surroundings.csv (tools/surroundings), data/dead_animals.csv (tools/extract)
+       and data/places.csv (tools/places)
+Needs  numpy, the only thing here outside Python's standard library
+
+This is part B of the plan in FINDINGS.md (2026-12-23), written before any answer was seen. The
+model learns from the events of 2013 to 2020 and predicts those of 2022 to 2025. It is never told
+what was reported at the place it predicts: only what lies around it.
+
+  (no option)  tries the method on invented cities where the truth is known. No answer.
+  --reveal     the answer for the twenty wards, each predicted from the other nineteen, without
+               the places within 300 m of it
+  --open       the same, and then the five wards put away (1, 3, 4, 15, 21), predicted from the
+               twenty. To be done once, at the end. Without this option their events are replaced
+               by "not a number" as soon as they are read, so nothing can lean on them unnoticed.
+
+THE SCORE is the explainable part: 0 if all places are taken as alike, 100 if only chance is left.
+Both are Poisson deviances of the later events. Every forecast is first scaled to the right total,
+since how many reports there are in all is not the question. "Only chance" is the scatter to expect
+if each place's own past, pulled towards the average of its road class, were exactly its true rate.
+Where two carriageways share an event it counts half at each, and such halves scatter less.
+
+THE MODELS. A Poisson regression with a ridge penalty, and boosted trees (small trees of three
+questions, each correcting the ones before), which can find bends and combinations. The strength of the
+penalty and the number of trees are the best of a few on the twenty wards. That flatters the twenty a
+little; the five are the fair test. The trees are used only if they are 2 points better there. A number that isn't known gets the middle value of its road
+class among the places learned from, and the model is told that it wasn't known.
+
+THE GROUPS of predictors: road, cars, shelter, food, people. Each is added to the road alone and
+taken away from the full model. It helps if both make a difference of at least 1 point with a 95%
+interval above 0 (whole wards drawn again). If only adding does, it stands in for something else.
+The group "people" says who sees and who calls. It is judged only as a whole, and what the
+model makes of its parts is not printed, on purpose: see the plan.
+
+THE VERDICT, from the five wards: 65 points or more, the surroundings explain most of it; 50 to 65, they
+add something to the size of the road; below 50, hardly anything.
+
+None of this says what would happen if something were changed, and all of it is about reports.
+"""
+import collections, csv, importlib.machinery, importlib.util, math, os, sys
+
+for _name in ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS", "MKL_NUM_THREADS"):
+    os.environ.setdefault(_name, "1")       # spread() already keeps every processor busy
+try:
+    import numpy as np
+except ImportError:
+    sys.exit("tools/explain needs numpy (the package is called python-numpy or python3-numpy)")
+
+sys.dont_write_bytecode = True
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)        # -I leaves the script's folder off the path
+from lib import crossing_events, spread, wildlife_at_intersections  # noqa: E402
+
+
+def sibling(name):
+    loader = importlib.machinery.SourceFileLoader(name, os.path.join(HERE, name))
+    spec = importlib.util.spec_from_loader(name, loader)
+    mod = importlib.util.module_from_spec(spec)
+    loader.exec_module(mod)
+    return mod
+
+
+surroundings = sibling("surroundings")
+
+CLOSED = (1, 3, 4, 15, 21)               # random.Random(2027).sample(range(1, 26), 5), sorted
+WARDS = tuple(w for w in range(1, 26) if w not in CLOSED)
+LEARN, LATER = range(2013, 2021), range(2022, 2026)
+DAYS = 3                                 # reports closer together than this are one event
+CLASSES = surroundings.ROADS
+GROUPS = ("road", "cars", "shelter", "food", "people")
+STRENGTHS = (1, 10, 100, 1000)           # of the ridge penalty
+STAGES = (50, 100, 200, 400)             # how many trees
+BINS, DEPTH, RATE, REG, LEAST = 32, 3, 0.05, 5.0, 20.0
+WORTH = 2.0                              # points the trees must gain over the regression
+HELPS = 1.0                              # points a group must be worth
+MOST, SOME = 65.0, 50.0                  # the verdict
+TEXT = ("id", "ward", "near_wards", "neighbourhood", "road_class")
+
+
+def log(v):
+    return None if v is None else math.log1p(v)
+
+
+def close(v):
+    """1 at the thing itself, 0 at 500 m or more."""
+    return None if v is None else 1 - min(v, 500.0) / 500.0
+
+
+def yes(v, test):
+    return None if v is None else float(test(v))
+
+
+# (group, what it is, from a row of surroundings.csv)
+PREDICTORS = (
+    ("road", "minor arterial", lambda r: float(r["road_class"] == "minor arterial")),
+    ("road", "collector", lambda r: float(r["road_class"] == "collector")),
+    ("road", "local street", lambda r: float(r["road_class"] == "local")),
+    ("road", "one or two street ends", lambda r: yes(r["streets"], lambda n: n <= 2)),
+    ("road", "four street ends", lambda r: yes(r["streets"], lambda n: n == 4)),
+    ("road", "five street ends or more", lambda r: yes(r["streets"], lambda n: n >= 5)),
+    ("road", "ravine within 100 m", lambda r: yes(r["ravine_m"], lambda m: m <= 100)),
+    ("cars", "vehicles a day (log)", lambda r: log(r["day_volume"])),
+    ("cars", "vehicles an hour (log)", lambda r: log(r["vehicles_h"])),
+    ("cars", "measured speed", lambda r: r["speed85"]),
+    ("cars", "speed limit", lambda r: r["limit"]),
+    ("shelter", "woods", lambda r: r["trees"]),
+    ("shelter", "green land", lambda r: r["green"]),
+    ("shelter", "close to water", lambda r: close(r["water_m"])),
+    ("shelter", "close to a ravine", lambda r: close(r["ravine_m"])),
+    ("shelter", "close to a bridge or culvert", lambda r: close(r["passage_m"])),
+    ("food", "litter bins (log)", lambda r: log(r["bins"])),
+    ("food", "detached houses", lambda r: r["detached"]),
+    ("food", "zoned for houses", lambda r: r["zone_houses"]),
+    ("food", "zoned for apartments", lambda r: r["zone_flats"]),
+    ("food", "zoned for shops", lambda r: r["zone_shops"]),
+    ("food", "zoned for industry", lambda r: r["zone_work"]),
+    ("food", "garbage collected by day", lambda r: r["daytime"]),
+    ("people", "other requests (log)", lambda r: log(r["requests"])),
+    ("people", "pedestrians an hour (log)", lambda r: log(r["walkers_h"])),
+    ("people", "density (log)", lambda r: log(r["density"])),
+    ("people", "older", lambda r: r["older"]),
+    ("people", "income (log)", lambda r: log(r["income"])),
+    ("people", "renters", lambda r: r["renters"]),
+    ("people", "language", lambda r: r["language"]),
+    ("people", "born abroad", lambda r: r["born_abroad"]),
+)
+SIZE_OF_ROAD = ("minor arterial", "collector", "local street")
+
+
+class Places:
+    """The intersections and what is known about each. raw has a column per predictor, nan where it
+    isn't known, and then a column per predictor with gaps that says where they are."""
+
+    def __init__(self, rows):
+        self.ids = [r["id"] for r in rows]
+        self.ward = np.array([int(r["ward"] or 0) for r in rows])
+        self.kind = np.array([CLASSES.index(r["road_class"]) for r in rows])
+        hoods = {h: k for k, h in enumerate(sorted({r["neighbourhood"] for r in rows}))}
+        self.hood = np.array([hoods[r["neighbourhood"]] for r in rows])
+        near = [{int(w) for w in r["near_wards"].split()} for r in rows]
+        self.near = {w: np.array([w in s for s in near]) for w in range(1, 26)}
+        facts = [{k: v if k in TEXT else surroundings.number(v) for k, v in r.items()} for r in rows]
+        raw = np.array([[np.nan if v is None else v for v in (get(f) for _, _, get in PREDICTORS)] for f in facts], dtype=float)
+        gaps = np.isnan(raw)
+        holed = np.flatnonzero(gaps.any(0))
+        self.raw = np.hstack([raw, gaps[:, holed].astype(float)])
+        self.group = np.array([g for g, _, _ in PREDICTORS] + [PREDICTORS[j][0] for j in holed])
+        self.label = [n for _, n, _ in PREDICTORS] + [PREDICTORS[j][1] + ": not known" for j in holed]
+
+    def columns(self, *groups):
+        """Which columns belong to these groups."""
+        return np.isin(self.group, groups)
+
+    def fold(self, held, wards):
+        """(places to learn from, places to predict): the held wards are predicted from the other
+        wards given, without the places within 300 m of a held one."""
+        out = np.isin(self.ward, held)
+        learn = np.isin(self.ward, [w for w in wards if w not in held])
+        for w in held:
+            learn &= ~self.near[w]
+        return learn, out
+
+    def prepared(self, learn):
+        """(the columns with gaps filled and brought to the same scale, that scale), going only by the places learned from."""
+        X = self.raw.copy()
+        for j in np.flatnonzero(np.isnan(X).any(0)):
+            known = learn & ~np.isnan(self.raw[:, j])
+            overall = np.median(self.raw[known, j]) if known.any() else 0.0
+            for k in range(len(CLASSES)):
+                same = known & (self.kind == k)
+                hole = (self.kind == k) & np.isnan(self.raw[:, j])
+                X[hole, j] = np.median(self.raw[same, j]) if same.any() else overall
+        sd = X[learn].std(0)
+        flat = sd < 1e-9                      # the same everywhere it can learn: says nothing
+        Z = (X - X[learn].mean(0)) / np.where(flat, 1, sd)
+        Z[:, flat] = 0
+        return Z, np.where(flat, np.nan, sd)
+
+
+def fit(Z, y, strength):
+    """Poisson regression with a ridge penalty on everything but the first number, the intercept."""
+    if not np.isfinite(y).all() or y.sum() <= 0:
+        raise ValueError("learning from places whose events aren't known, or that have none")
+    X = np.column_stack([np.ones(len(Z)), Z])
+    pen = np.full(X.shape[1], float(strength))
+    pen[0] = 0
+
+    def loss(b):
+        eta = np.clip(X @ b, -30, 30)
+        return np.exp(eta).sum() - y @ eta + (pen * b * b).sum() / 2
+    b = np.zeros(X.shape[1])
+    b[0] = math.log(y.mean())
+    now = loss(b)
+    for _ in range(100):
+        mu = np.exp(np.clip(X @ b, -30, 30))
+        step = np.linalg.solve((X.T * mu) @ X + np.diag(pen + 1e-9), X.T @ (y - mu) - pen * b)
+        size = 1.0
+        while size > 1e-8 and not loss(b + size * step) <= now:
+            size /= 2
+        if size <= 1e-8:
+            break
+        b = b + size * step
+        was, now = now, loss(b)
+        if was - now < 1e-9 * (1 + abs(now)):
+            break
+    return b
+
+
+def by_regression(P, y, learn, held, variants, strengths):
+    """Forecasts for the held places: [variant][strength][place]. A variant is a choice of columns."""
+    Z, _ = P.prepared(learn)
+    out = np.empty((len(variants), len(strengths), held.sum()))
+    for i, cols in enumerate(variants):
+        for j, strength in enumerate(strengths):
+            b = fit(Z[learn][:, cols], y[learn], strength)
+            out[i, j] = np.exp(np.clip(b[0] + Z[held][:, cols] @ b[1:], -30, 30))
+    return out
+
+
+def codes(Z, learn):
+    """Each column cut into at most BINS steps, with about as many learning places in each. A value
+    that many places share, such as zero, has a step of its own, away from everything above it."""
+    out = np.empty(Z.shape, dtype=np.int64)
+    for j in range(Z.shape[1]):
+        values = np.unique(Z[learn, j])
+        if len(values) <= BINS:
+            edges = (values[1:] + values[:-1]) / 2
+        else:
+            edges = np.unique(np.quantile(Z[learn, j], np.linspace(0, 1, BINS + 1)[1:-1]))
+        out[:, j] = np.searchsorted(edges, Z[:, j], side="left")
+    return out
+
+
+def boost(C, y, learn, held, stages):
+    """Boosted trees for counts: forecasts for the held places after each number of trees in stages."""
+    if not np.isfinite(y[learn]).all() or y[learn].sum() <= 0:
+        raise ValueError("learning from places whose events aren't known, or that have none")
+    k = C.shape[1]
+    A, B, y = C[learn], C[held], y[learn]
+    flat = A + np.arange(k) * BINS
+    eta_a, eta_b = np.full(len(A), math.log(y.mean())), np.full(len(B), math.log(y.mean()))
+    rows_a, rows_b = np.arange(len(A)), np.arange(len(B))
+    out = []
+    for n in range(1, max(stages) + 1):
+        mu = np.exp(eta_a)
+        up, weight = y - mu, mu
+        wide_up, wide_weight = np.repeat(up, k), np.repeat(weight, k)
+        node_a, node_b = np.zeros(len(A), dtype=np.int64), np.zeros(len(B), dtype=np.int64)
+        for depth in range(DEPTH):
+            m = 2 ** depth
+            at = (flat + node_a[:, None] * k * BINS).ravel()
+            G = np.bincount(at, wide_up, m * k * BINS).reshape(m, k, BINS).cumsum(2)       # up to and with each step
+            H = np.bincount(at, wide_weight, m * k * BINS).reshape(m, k, BINS).cumsum(2)
+            g, h = G[:, :, -1:], H[:, :, -1:]
+            gain = G ** 2 / (H + REG) + (g - G) ** 2 / (h - H + REG) - g ** 2 / (h + REG)
+            gain[(H < LEAST) | (h - H < LEAST)] = -np.inf
+            gain = gain.reshape(m, k * BINS)
+            best = gain.argmax(1)
+            col, cut = best // BINS, best % BINS
+            cut = np.where(gain[np.arange(m), best] > 0, cut, BINS)            # no use splitting: all go left
+            node_a = 2 * node_a + (A[rows_a, col[node_a]] > cut[node_a])
+            node_b = 2 * node_b + (B[rows_b, col[node_b]] > cut[node_b])
+        leaves = 2 ** DEPTH
+        value = RATE * np.bincount(node_a, up, leaves) / (np.bincount(node_a, weight, leaves) + REG)
+        eta_a, eta_b = eta_a + value[node_a], eta_b + value[node_b]
+        if n in stages:
+            out.append(np.exp(eta_b))
+    return np.array(out)
+
+
+def by_trees(P, y, learn, held, variants, stages):
+    C = codes(P.prepared(learn)[0], learn)
+    return np.array([boost(C[:, cols], y, learn, held, stages) for cols in variants])
+
+
+def one_by_one(work, jobs):
+    return [work(j) for j in jobs]
+
+
+def across(P, y, wards, method, variants, settings, run):
+    """Forecasts for every place in the wards, each ward from the others: [variant][setting][place]."""
+    out = np.full((len(variants), len(settings), len(P.ids)), np.nan)
+
+    def work(w):
+        return method(P, y, *P.fold([w], wards), variants, settings)
+    for w, got in zip(wards, run(work, wards)):
+        out[:, :, P.ward == w] = got
+    return out
+
+
+def pulled(P, past, prior, rows):
+    """Each place's own past, pulled towards the average of its road class: the more, the less the
+    places of that class differ by more than chance. The class is judged by the prior places."""
+    out = np.full(len(past), np.nan)
+    for k in range(len(CLASSES)):
+        x, at = past[prior & (P.kind == k)], rows & (P.kind == k)
+        if not at.any():
+            continue
+        if len(x) < 2 or x.sum() <= 0:
+            out[at] = 1e-6
+            continue
+        m = x.mean()
+        extra = max(x.var(ddof=1) - m, 1e-9)
+        out[at] = (m * m / extra + past[at]) / (m / extra + 1)
+    return out
+
+
+def scatter(mu):
+    """The Poisson deviance to expect by chance alone at places with these true rates."""
+    out = np.zeros(len(mu))
+    for k in range(int(mu.max() + 12 * math.sqrt(mu.max()) + 30)):
+        p = np.exp(k * np.log(mu) - mu - math.lgamma(k + 1))
+        out += p * 2 * ((k * np.log(k / mu) if k else 0) - k + mu)
+    return out
+
+
+class Score:
+    """Points for forecasts of the later events in some wards. Keeps sums per ward, so that wards can be drawn again."""
+
+    SCALES = np.geomspace(0.25, 4, 33)       # the middle one is 1
+
+    def __init__(self, P, past, later, prior, wards, share=None):
+        """share: what part of an event counts at a place, on average (1, or 1/2 where two carriageways share them)."""
+        self.rows = np.isin(P.ward, wards)
+        self.at = np.searchsorted(np.array(wards), P.ward[self.rows])      # wards come in ascending order
+        self.n, self.y = len(wards), later[self.rows]
+        if not np.isfinite(self.y).all() or self.y.sum() <= 0:
+            raise ValueError("scoring at places whose events aren't known, or that have none")
+        self.events = self.per_ward(self.y)
+        self.own = pulled(P, past, prior, self.rows)
+        mu = self.own[self.rows]
+        self.own_sums = self.per_ward(mu)
+        self.scale = self.y.sum() / mu.sum()
+        part = np.ones(len(mu)) if share is None else share[self.rows]
+        # by ward, for the forecast scaled to the right total and to others: drawn wards have a total of their own
+        self.floors = np.array([self.per_ward(part * scatter(mu * self.scale * x / part)) for x in self.SCALES]).T
+        self.alike = self.sums(np.ones(len(later)))
+        if self.points(np.ones(len(later))) != 0:
+            raise ValueError("the places differ by no more than chance: there is nothing to explain")
+
+    def per_ward(self, v):
+        return np.bincount(self.at, v, self.n)
+
+    def sums(self, forecast):
+        m, y, some = forecast[self.rows], self.y, self.y > 0
+        part = np.zeros(len(y))
+        part[some] = y[some] * np.log(y[some] / m[some])
+        return self.per_ward(part), self.per_ward(m)
+
+    def points(self, forecast, draws=None):
+        """The explainable part, in percent; one for each row of draws (numbers of wards) if given. Not
+        a number where the drawn wards have no events, or differ by no more than chance."""
+        one = draws is None
+        draws = np.arange(self.n)[None] if one else draws
+        add = lambda v: v[draws].sum(1)
+        with np.errstate(divide="ignore", invalid="ignore"):
+            def deviance(part, m):
+                return 2 * (add(part) - add(self.events) * np.log(add(self.events) / add(m)))
+            worst = deviance(*self.alike)
+            at = np.log(add(self.events) / add(self.own_sums) / self.scale)       # how far this total is from the one of all wards
+            at = np.interp(at, np.log(self.SCALES), np.arange(len(self.SCALES)))
+            low = np.minimum(np.nan_to_num(at).astype(int), len(self.SCALES) - 2)
+            floors = self.floors[draws]                                           # [draw][ward][scale]
+            rows = np.arange(len(draws))
+            floor = floors[rows, :, low].sum(1) * (1 - (at - low)) + floors[rows, :, low + 1].sum(1) * (at - low)
+            room = np.where(worst > floor, worst - floor, np.nan)
+            got = 100 * (worst - deviance(*self.sums(forecast))) / room
+        return float(got[0]) if one else got
+
+
+def judge(added, removed):
+    """added and removed: (points, low, high) for adding the group to the road, and for taking it from the full model."""
+    first, second = (g[0] >= HELPS and g[1] > 0 for g in (added, removed))
+    return "helps" if first and second else "stands in for something else" if first else "only together with the others" if second else "no"
+
+
+def variants_of(P):
+    """{name: which columns}"""
+    out = {"size of the road": np.isin(np.array(P.label), SIZE_OF_ROAD), "road": P.columns("road"), "all": P.columns(*GROUPS)}
+    for g in GROUPS[1:]:
+        out["+" + g] = P.columns("road", g)
+        out["-" + g] = P.columns(*(x for x in GROUPS if x != g))
+    return out
+
+
+class Study:
+    """Everything about some wards, each predicted from the others."""
+
+    def __init__(self, P, past, later, wards, boot, run, share=None, trees=True, seed=20270101):
+        self.score = Score(P, past, later, np.isin(P.ward, wards), wards, share)
+        named = variants_of(P)
+        full = [named["all"]]
+        tried = across(P, past, wards, by_regression, full, STRENGTHS, run)[0]
+        points = [self.score.points(f) for f in tried]
+        self.setting, self.method, self.name = STRENGTHS[int(np.argmax(points))], by_regression, "regression"
+        self.strength, self.regression, self.trees = self.setting, max(points), None
+        if trees:
+            points = [self.score.points(f) for f in across(P, past, wards, by_trees, full, STAGES, run)[0]]
+            self.trees, self.stage = max(points), STAGES[int(np.argmax(points))]
+            if self.trees - self.regression >= WORTH:
+                self.setting, self.method, self.name = self.stage, by_trees, "trees"
+        got = across(P, past, wards, self.method, list(named.values()), [self.setting], run)[:, 0]
+        self.forecasts = dict(zip(named, got))
+        self.draws = np.random.default_rng(seed).integers(0, len(wards), (boot, len(wards)))
+        self.groups = {}
+        for g in GROUPS[1:]:
+            added, removed = self.gain("+" + g, "road"), self.gain("all", "-" + g)
+            self.groups[g] = (added, removed, judge(added, removed))
+
+    def gain(self, more, less):
+        a, b = self.forecasts[more], self.forecasts[less]
+        low, high = np.percentile(self.score.points(a, self.draws) - self.score.points(b, self.draws), [2.5, 97.5])
+        return self.score.points(a) - self.score.points(b), low, high
+
+    def interval(self, forecast):
+        return self.score.points(forecast), *np.percentile(self.score.points(forecast, self.draws), [2.5, 97.5])
+
+
+def verdict(points):
+    if points >= MOST:
+        return "the surroundings explain most of it"
+    if points >= SOME:
+        return "the surroundings add something to the size of the road; a place's past remains the better guide"
+    return "what we can measure about the surroundings says hardly more than the size of the road"
+
+
+# Invented cities: the real places and their surroundings, with made-up events. (what is true there, the group it belongs to, the effect)
+def _z(P, label, rows):
+    v = P.raw[:, P.label.index(label)]
+    known = rows & ~np.isnan(v)
+    return np.nan_to_num((v - v[known].mean()) / v[known].std())
+
+
+def _both(P, a, b, rows):
+    a, b = _z(P, a, rows), _z(P, b, rows)
+    return 1.5 * ((a > np.median(a[rows])) & (b > np.median(b[rows])))
+
+
+INVENTED = (
+    ("only the road matters", None, lambda P, r: 0.3 * _z(P, "ravine within 100 m", r)),
+    ("busier roads are worse", "cars", lambda P, r: 0.5 * _z(P, "vehicles a day (log)", r)),
+    ("woods and parks are worse", "shelter", lambda P, r: 0.35 * _z(P, "woods", r) + 0.35 * _z(P, "green land", r)),
+    ("litter bins are worse", "food", lambda P, r: 0.5 * _z(P, "litter bins (log)", r)),
+    ("it matters who calls", "people", lambda P, r: 0.5 * _z(P, "other requests (log)", r)),
+)
+BENT = (("woods and bins, each on its own", lambda P, r: 0.35 * _z(P, "woods", r) + 0.35 * _z(P, "litter bins (log)", r)),
+        ("only woods and bins together", lambda P, r: _both(P, "woods", "litter bins (log)", r)))
+
+
+def invent(P, effect, average, rows, rng):
+    """(past, later): made-up events. Places also differ for reasons nobody measured, one by one and by neighbourhood."""
+    rate = np.exp(effect + rng.normal(0, 0.3, P.hood.max() + 1)[P.hood]) * rng.gamma(1.0, 1.0, len(P.ids))
+    for k in range(len(CLASSES)):
+        same = P.kind == k
+        if (same & rows).any():
+            rate[same] *= average[k] / rate[same & rows].mean()
+    return rng.poisson(rate).astype(float), rng.poisson(rate * len(LATER) / len(LEARN)).astype(float)
+
+
+def check(P, past, cities, size, boot):
+    """Print what the method finds in invented cities. With size 1/2 the effects there are half as strong."""
+    rows = np.isin(P.ward, WARDS)
+    average = [past[rows & (P.kind == k)].mean() if (rows & (P.kind == k)).any() else 0 for k in range(len(CLASSES))]
+
+    def city(job):
+        kind, n = job
+        rng = np.random.default_rng([kind, n])
+        a, b = invent(P, size * INVENTED[kind][2](P, rows), average, rows, rng)
+        s = Study(P, a, b, WARDS, boot, one_by_one, trees=False, seed=n)
+        return [s.groups[g][2] == "helps" for g in GROUPS[1:]] + [s.score.points(s.forecasts["road"]), s.score.points(s.forecasts["all"])]
+
+    print(f"1. Does it find the right group? In how many of {cities} invented cities each group is said to help"
+          + (f" (effects {size:g} times as strong)" if size != 1 else ""))
+    print(f"  {'what is true there':34s}" + "".join(f"{g:>9s}" for g in GROUPS[1:]) + "     points: road alone, all")
+    jobs = [(k, n) for k in range(len(INVENTED)) for n in range(cities)]
+    got = np.array(spread(city, jobs), dtype=float).reshape(len(INVENTED), cities, -1)
+    for (name, group, _), g in zip(INVENTED, got):
+        print(f"  {name:34s}" + "".join(f"{int(g[:, i].sum()):8d}{'*' if x == group else ' '}" for i, x in enumerate(GROUPS[1:]))
+              + f"     {g[:, -2].mean():6.1f} {g[:, -1].mean():6.1f}")
+    print("  (* the group that has an effect there)")
+
+    def bent(job):
+        kind, n = job
+        rng = np.random.default_rng([100 + kind, n])
+        a, b = invent(P, size * BENT[kind][1](P, rows), average, rows, rng)
+        s = Study(P, a, b, WARDS, boot, one_by_one, seed=n)
+        return [s.name == "trees"] + [s.groups[g][2] == "helps" for g in GROUPS[1:]] + [s.regression, s.trees]
+    few = max(1, cities // 2)
+    print(f"\n2. Are the trees used when they should be, and is the right group found then? {few} cities of each kind")
+    print(f"  {'what is true there':34s}{'trees used':>12s}" + "".join(f"{g:>9s}" for g in GROUPS[1:]) + "     points: regression, trees")
+    got = np.array(spread(bent, [(k, n) for k in range(len(BENT)) for n in range(few)]), dtype=float).reshape(len(BENT), few, -1)
+    for (name, _), g in zip(BENT, got):
+        print(f"  {name:34s}{int(g[:, 0].sum()):12d}" + "".join(f"{int(g[:, 1 + i].sum()):8d}{'*' if x in ('shelter', 'food') else ' '}"
+                                                                for i, x in enumerate(GROUPS[1:]))
+              + f"     {g[:, -2].mean():6.1f} {g[:, -1].mean():6.1f}")
+
+
+def show_twenty(P, past, study):
+    s = study
+    print(f"\nThe twenty wards, each predicted from the other nineteen ({s.score.rows.sum()} places, {s.score.y.sum():.0f} later events)")
+    print(f"  {'forecast':48s} points   95% interval")
+
+    def line(name, forecast):
+        p, low, high = s.interval(forecast)
+        print(f"  {name:48s} {p:6.1f}   {low:.1f} to {high:.1f}")
+    line("all places alike", np.ones(len(P.ids)))
+    for name in ("size of the road", "road"):
+        line({"road": "everything about the road"}.get(name, name), s.forecasts[name])
+    line(f"all the surroundings ({s.name})", s.forecasts["all"])
+    line("for comparison: the place's own past, pulled", s.score.own)
+    print(f"  the regression gets {s.regression:.1f} (penalty {s.strength}), the trees {s.trees:.1f} ({s.stage} trees): "
+          f"{'the trees are' if s.name == 'trees' else 'the regression is'} used")
+    print(f"\n  {'group':10s} {'added to the road':>26s} {'taken from the full model':>30s}   does it help?")
+    for g, (added, removed, says) in s.groups.items():
+        cell = lambda v: f"{v[0]:+.1f} ({v[1]:+.1f} to {v[2]:+.1f})"
+        print(f"  {g:10s} {cell(added):>26s} {cell(removed):>30s}   {says}")
+
+    learn = s.score.rows
+    Z, sd = P.prepared(learn)
+    b = fit(Z[learn], past[learn], s.strength)[1:]
+    print("\n  The regression, all else in it equal: events are multiplied by this much where the answer is yes, or for one")
+    print("  step up (a standard deviation). Compared with a T of a major arterial. Not a cause; and nothing about the group")
+    print("  'people', which is only there to correct for who calls.")
+    for j, (group, label) in enumerate(zip(P.group, P.label)):
+        if group == "people" or label.endswith(": not known") or np.isnan(sd[j]):
+            continue
+        yes = set(np.unique(P.raw[learn, j][~np.isnan(P.raw[learn, j])])) <= {0.0, 1.0}
+        print(f"    {group:8s} {label:32s} {'yes' if yes else 'step':4s} x {math.exp(b[j] / sd[j] if yes else b[j]):.2f}")
+
+
+def show_five(P, past, later, share, study):
+    s = study
+    learn, held = P.fold(list(CLOSED), WARDS + CLOSED)
+    named = variants_of(P)
+    names = ("size of the road", "road", "all")
+    got = s.method(P, past, learn, held, [named[n] for n in names], [s.setting])[:, 0]
+    score = Score(P, past, later, np.isin(P.ward, WARDS), CLOSED, share)
+    print(f"\nThe five wards put away, predicted from the twenty ({held.sum()} places, {score.y.sum():.0f} later events)")
+    full = np.full(len(P.ids), np.nan)
+    for n, f in zip(names, got):
+        full[held] = f
+        each = ", ".join(f"{w}: {score.points(full, np.array([[i]]))[0]:.0f}" for i, w in enumerate(CLOSED))
+        print(f"  {({'all': 'all the surroundings', 'road': 'everything about the road'}.get(n, n)):48s} {score.points(full):6.1f}   (by ward {each})")
+    line = "for comparison: the place's own past, pulled"
+    print(f"  {line:48s} {score.points(score.own):6.1f}")
+    print(f"\nVERDICT: {score.points(full):.1f} points: {verdict(score.points(full))}")
+
+
+def read(data):
+    """(Places, past events, later events, the share an event has at each place, how many places in the
+    twenty wards share events with one in the five)"""
+    rows = surroundings.table(os.path.join(data, "surroundings.csv"), surroundings.OUT)
+    if not rows:
+        raise ValueError("surroundings.csv is empty")
+    P = Places(rows)
+    where = {i: n for n, i in enumerate(P.ids)}
+    with open(os.path.join(data, "places.csv"), newline="", encoding="utf-8") as fh:
+        pairs = {(r["street_a"], r["street_b"]): r for r in csv.DictReader(fh)}
+    at, _ = crossing_events(wildlife_at_intersections(os.path.join(data, "dead_animals.csv"), LEARN[0], LATER[-1]), pairs, DAYS, set(where))
+    past, later, share = np.zeros(len(rows)), np.zeros(len(rows)), np.ones(len(rows))
+    for ident, got in at.items():
+        parts = [part for t, part in got if t.year in LEARN or t.year in LATER]
+        if parts:
+            share[where[ident]] = sum(x * x for x in parts) / sum(parts)      # how much such a mixture scatters, against its mean
+        for t, part in got:
+            if t.year in LEARN:
+                past[where[ident]] += part
+            elif t.year in LATER:
+                later[where[ident]] += part
+    tied = set()
+    for r in pairs.values():
+        ids = [i for i in r["ids"].split() if i in where] if r["match"] in ("one", "near") else []
+        inside = [P.ward[where[i]] in CLOSED for i in ids]
+        if any(inside) and not all(inside):
+            tied |= {i for i, x in zip(ids, inside) if not x}
+    return P, past, later, share, len(tied)
+
+
+def main(argv):
+    opts, args, data, reveal, unlock = {"--cities": 16, "--size": 1.0, "--boot": 2000}, argv[1:], None, False, False
+    while args:
+        a = args.pop(0)
+        if a == "--reveal":
+            reveal = True
+        elif a == "--open":
+            reveal = unlock = True
+        elif a in opts:
+            try:
+                opts[a] = type(opts[a])(args.pop(0))
+            except (IndexError, ValueError):
+                print(f"{a} needs a number", file=sys.stderr)
+                return 1
+        elif data is None and not a.startswith("-"):
+            data = a
+        else:
+            print(__doc__, file=sys.stderr)
+            return 1
+    if not (1 <= opts["--cities"] <= 1000 and 0 < opts["--size"] <= 5 and 100 <= opts["--boot"] <= 100_000):
+        print("--cities between 1 and 1000, --size more than 0 and at most 5, --boot between 100 and 100000", file=sys.stderr)
+        return 1
+    if data is None:
+        data = os.path.join(HERE, "..", "data")
+    try:
+        P, past, later, share, tied = read(data)
+    except (OSError, ValueError, KeyError, csv.Error) as e:
+        print(f"could not read the inputs: {e} (run tools/surroundings first, and the tools it names)", file=sys.stderr)
+        return 1
+    if not unlock:
+        put_away = ~np.isin(P.ward, WARDS)
+        past[put_away] = later[put_away] = share[put_away] = np.nan
+    if tied:
+        print(f"{tied} places in the twenty wards share events with places in the five: the lock isn't tight", file=sys.stderr)
+        return 1
+    empty = [w for w in WARDS + CLOSED if not (P.ward == w).any()]
+    if empty:
+        print(f"no intersections in ward {', '.join(map(str, empty))}: run tools/surroundings again", file=sys.stderr)
+        return 1
+    print(f"{len(P.ids)} intersections, {np.isin(P.ward, WARDS).sum()} of them in the twenty wards; "
+          f"{len(PREDICTORS)} predictors, {len(P.label) - len(PREDICTORS)} of them with gaps")
+    if not reveal:
+        print()
+        check(P, past, opts["--cities"], opts["--size"], opts["--boot"])
+        print("\nThe answer is hidden (--reveal shows it for the twenty wards)")
+        return 0
+    study = Study(P, past, later, WARDS, opts["--boot"], spread, share)
+    show_twenty(P, past, study)
+    if unlock:
+        show_five(P, past, later, share, study)
+    else:
+        print("\nThe five wards stay closed (--open, once, at the end)")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

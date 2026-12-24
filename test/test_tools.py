@@ -2438,6 +2438,309 @@ class Surroundings(unittest.TestCase):
             self.assertFalse(os.path.exists(os.path.join(d, "surroundings.csv")))
 
 
+class Explain(unittest.TestCase):
+    """The model needs numpy; without it these are skipped, and the other tools don't miss it."""
+    HOLES = ("day_volume", "speed85", "vehicles_h", "walkers_h", "limit")
+
+    @classmethod
+    def setUpClass(cls):
+        global explain, np
+        try:
+            import numpy as np
+        except ImportError:
+            raise unittest.SkipTest("numpy isn't installed")
+        explain = load("explain")
+
+    def rows(self, per_ward=24, seed=1):
+        """A city of 25 wards in a line, the first and last place of each within 300 m of the ward next door."""
+        rng, out = random.Random(seed), []
+        for ward in range(1, 26):
+            for n in range(per_ward):
+                r = dict.fromkeys(surroundings.OUT, "")
+                r.update({c: f"{rng.random():.4f}" for c in surroundings.OUT[5:]})
+                r.update(id=f"{ward}-{n}", ward=str(ward), neighbourhood=str(ward * 2 + n % 2), road_class=surroundings.ROADS[n % 4],
+                         near_wards=str(ward - 1) if n == 0 and ward > 1 else str(ward + 1) if n == per_ward - 1 and ward < 25 else "",
+                         streets=str(rng.choice((2, 3, 4, 5))), ravine_m=f"{rng.uniform(0, 500):.1f}", bins=str(rng.randrange(20)),
+                         income=str(rng.randrange(50000, 200000)), requests=str(rng.randrange(100)), daytime=str(rng.randrange(2)))
+                for c in self.HOLES:
+                    r[c] = "" if rng.random() < 0.4 else str(rng.randrange(20, 90))
+                out.append(r)
+        return out
+
+    def test_folds(self):
+        P = explain.Places(self.rows())
+        learn, held = P.fold([10], explain.WARDS)
+        self.assertEqual({int(w) for w in P.ward[held]}, {10})
+        self.assertEqual({int(w) for w in P.ward[learn]}, set(explain.WARDS) - {10})     # nothing from the wards put away
+        ids = {i for i, x in zip(P.ids, learn) if x}
+        self.assertFalse(ids & {"9-23", "11-0"})                                         # the neighbours across the line
+        self.assertTrue({"9-0", "9-22", "11-1"} <= ids)
+        learn, held = P.fold(list(explain.CLOSED), explain.WARDS + explain.CLOSED)
+        self.assertEqual({int(w) for w in P.ward[held]}, set(explain.CLOSED))
+        self.assertEqual({int(w) for w in P.ward[learn]}, set(explain.WARDS))
+        ids = {i for i, x in zip(P.ids, learn) if x}
+        self.assertFalse(ids & {"2-0", "2-23", "5-0", "14-23", "16-0", "20-23", "22-0"})
+        self.assertEqual(sorted(explain.CLOSED), sorted(random.Random(2027).sample(range(1, 26), 5)))
+        self.assertEqual(len(explain.WARDS), 20)
+
+    def test_gaps_and_scale(self):
+        rows = self.rows()
+        P = explain.Places(rows)
+        self.assertEqual([n for n in P.label if n.endswith("not known")], [n + ": not known" for n in (
+            "vehicles a day (log)", "vehicles an hour (log)", "measured speed", "speed limit", "pedestrians an hour (log)")])
+        self.assertEqual(P.group[-1], "people")                           # a gap belongs to the group of what is missing
+        learn, held = P.fold([10], explain.WARDS)
+        Z, sd = P.prepared(learn)
+        self.assertTrue(np.isfinite(Z).all())
+        self.assertTrue(np.allclose(Z[learn].mean(0), 0) and np.allclose(Z[learn].std(0), 1))
+        j = P.label.index("measured speed")
+        n = next(i for i, r in enumerate(rows) if held[i] and not r["speed85"])
+        known = [float(r["speed85"]) for i, r in enumerate(rows) if learn[i] and r["speed85"] and r["road_class"] == rows[n]["road_class"]]
+        m = next(i for i, r in enumerate(rows) if held[i] and r["speed85"])   # the hole and a known place differ by exactly what they should
+        self.assertAlmostEqual((Z[n, j] - Z[m, j]) * sd[j], statistics.median(known) - float(rows[m]["speed85"]), places=6)
+        for r, h in zip(rows, held):                                      # what is known about the held places changes nothing
+            if h:
+                r["speed85"] = r["speed85"] and "500"
+        Z2, _ = explain.Places(rows).prepared(learn)
+        self.assertTrue(np.array_equal(Z[learn], Z2[learn]))
+        rows[0]["streets"] = rows[0]["ravine_m"] = ""                     # never seen, but it mustn't crash or count as no
+        self.assertEqual([n for n, x in zip(explain.Places(rows).label, np.isnan(explain.Places(rows).raw[0])) if x and n in (
+            "one or two street ends", "four street ends", "five street ends or more", "ravine within 100 m")],
+            ["one or two street ends", "four street ends", "five street ends or more", "ravine within 100 m"])
+        for r in rows:
+            r["streets"], r["ravine_m"] = r["streets"] or "3", r["ravine_m"] or "9"
+            r["bins"] = "3"                                               # the same everywhere
+            if r["road_class"] == "local":
+                r["limit"] = ""                                           # known at no local street: the middle of all others
+        P = explain.Places(rows)
+        Z, sd = P.prepared(learn)
+        self.assertTrue((Z[:, P.label.index("litter bins (log)")] == 0).all() and np.isnan(sd[P.label.index("litter bins (log)")]))
+        self.assertTrue(np.isfinite(Z).all())
+
+    def test_regression(self):
+        rng = np.random.default_rng(1)
+        Z = rng.normal(size=(4000, 3))
+        y = rng.poisson(np.exp(0.5 + 0.6 * Z[:, 0] - 0.3 * Z[:, 1])).astype(float)
+        b = explain.fit(Z, y, 1)
+        self.assertTrue(np.allclose(b, [0.5, 0.6, -0.3, 0], atol=0.05))
+        mu = np.exp(b[0] + Z @ b[1:])
+        self.assertAlmostEqual(mu.sum(), y.sum(), delta=1e-3)              # the intercept isn't penalised
+        self.assertTrue(np.allclose(Z.T @ (y - mu), b[1:], atol=1e-2))     # the penalised slope is zero
+        self.assertLess(np.abs(explain.fit(Z, y, 1e6)[1:]).max(), 0.02)
+        y[7] = np.nan
+        with self.assertRaises(ValueError):
+            explain.fit(Z, y, 1)
+        with self.assertRaises(ValueError):
+            explain.boost(explain.codes(Z, y == y), y, np.ones(4000, bool), np.ones(4000, bool), (1,))
+
+    def test_trees(self):
+        rng = np.random.default_rng(2)
+        Z = np.column_stack([rng.normal(size=6000), rng.normal(size=6000), rng.random(6000) < 0.01])
+        learn = np.arange(6000) < 4000
+        C = explain.codes(Z, learn)
+        self.assertEqual((C.min(), C[:, 0].max()), (0, explain.BINS - 1))
+        self.assertEqual(sorted(set(C[:, 2])), [0, 1])                     # a rare yes is still told from a no
+        self.assertLess(np.ptp(np.bincount(C[learn, 0])), 3)
+        rare = np.where(np.arange(6000) % 50 == 0, rng.random(6000) + 0.01, 0.0)[:, None]   # nearly always zero, else many values
+        R = explain.codes(rare, learn)[:, 0]
+        self.assertEqual({int(c) for c in R[rare[:, 0] == 0]}, {0})
+        self.assertTrue((R[rare[:, 0] > 0] > 0).all())
+        true = np.where((Z[:, 0] > 0) & (Z[:, 1] > 0), 4.0, 1.0)           # only both together
+        y = rng.poisson(true).astype(float)
+        few, many = explain.boost(C, y, learn, ~learn, (5, 150))
+        self.assertTrue(np.array_equal(few, explain.boost(C, y, learn, ~learn, (5,))[0]))
+        off = lambda m: np.abs(m - true[~learn]).mean()
+        self.assertLess(off(many), 0.15)
+        self.assertLess(off(many), off(few))
+        b = explain.fit(Z[learn], y[learn], 1)
+        self.assertLess(off(many), off(np.exp(b[0] + Z[~learn] @ b[1:])) / 2)   # which the regression can't see
+        flat = explain.boost(C, np.ones(6000), learn, ~learn, (20,))[0]
+        self.assertTrue(np.allclose(flat, 1))
+
+    def test_chance_and_past(self):
+        mu = np.array([0.05, 0.7, 3.0, 40.0])
+        rng = np.random.default_rng(3)
+        k = rng.poisson(mu, (200000, 4)).astype(float)
+        with np.errstate(divide="ignore", invalid="ignore"):
+            seen = (2 * (np.where(k > 0, k * np.log(k / mu), 0) - k + mu)).mean(0)
+        self.assertTrue(np.allclose(explain.scatter(mu), seen, rtol=0.02))
+
+        class P:
+            kind = np.array([0] * 400 + [1] * 400)
+        past = np.concatenate([rng.poisson(5.0, 400), rng.poisson(rng.gamma(1, 5, 400))]).astype(float)
+        every = np.ones(800, bool)
+        own = explain.pulled(P, past, every, every)
+        self.assertLess(own[:400].std(), 0.35 * past[:400].std())          # nothing but chance: nearly the average
+        self.assertGreater(own[400:].std(), 0.7 * past[400:].std())        # real differences: mostly its own past
+        half = np.arange(800) % 2 == 0
+        self.assertTrue(np.isnan(explain.pulled(P, past, every, half)[~half]).all())
+
+    def test_points(self):
+        rng = np.random.default_rng(4)
+        P = explain.Places(self.rows(per_ward=80))
+        rate = rng.gamma(1, 6, len(P.ids))
+        past, later = rng.poisson(rate).astype(float), rng.poisson(rate / 2).astype(float)
+        s = explain.Score(P, past, later, np.isin(P.ward, explain.WARDS), explain.WARDS)
+        some = np.isin(P.ward, explain.WARDS)
+        self.assertAlmostEqual(s.points(np.full(len(rate), 7.0)), 0)
+        self.assertAlmostEqual(s.points(rate), s.points(rate * 9))         # the total isn't part of the question
+        self.assertGreater(s.points(rate), s.points(past + 0.05))
+        self.assertAlmostEqual(s.points(rate), 100, delta=12)
+
+        def deviance(m):
+            m, y = m[some] * later[some].sum() / m[some].sum(), later[some]
+            return 2 * sum((a * math.log(a / b) if a else 0) - a + b for a, b in zip(y, m))
+        own = s.own[some] * later[some].sum() / s.own[some].sum()
+        worst = deviance(np.ones(len(rate)))
+        self.assertAlmostEqual(s.points(rate), 100 * (worst - deviance(rate)) / (worst - explain.scatter(own).sum()), places=6)
+        self.assertAlmostEqual(s.points(rate, np.array([range(20)]))[0], s.points(rate))
+        for ward, at in ((2, 0), (25, 19)):                                # one ward drawn over and over is that ward on its own
+            alone = explain.Score(P, past, later, some, [ward])
+            self.assertAlmostEqual(s.points(rate, np.array([[at] * 20]))[0], alone.points(rate), delta=0.05)
+            self.assertNotAlmostEqual(alone.points(rate), s.points(rate), delta=0.5)
+        more = later * np.where(P.ward == 2, 3, 1)                         # and also if it has three times the events of its past
+        self.assertAlmostEqual(explain.Score(P, past, more, some, explain.WARDS).points(rate, np.array([[0] * 20]))[0],
+                               explain.Score(P, past, more, some, [2]).points(rate), delta=0.05)
+        none = later * (P.ward != 2)                                       # no events there at all: no number, and no crash
+        got = explain.Score(P, past, none, some, explain.WARDS).points(rate, np.array([[0] * 20, range(20)]))
+        self.assertEqual(list(np.isnan(got)), [True, False])
+        with self.assertRaisesRegex(ValueError, "nothing to explain"):
+            explain.Score(P, past, np.ones(len(rate)), some, explain.WARDS)
+        # events shared by two carriageways come in halves, and scatter half as much
+        halves = np.mean([np.where(k > 0, k * np.log(np.where(k > 0, k, 1) / rate), 0) - k + rate for k in rng.poisson(2 * rate, (400, len(rate))) / 2], 0) * 2
+        self.assertTrue(np.isclose((0.5 * explain.scatter(rate / 0.5)).sum(), halves.sum(), rtol=0.02))
+        half = explain.Score(P, past, later, some, explain.WARDS, np.full(len(rate), 0.5))
+        mu = s.own[some] * s.scale
+        self.assertAlmostEqual(half.floors[:, 16].sum(), (0.5 * explain.scatter(mu / 0.5)).sum())
+        self.assertLess(half.points(rate), s.points(rate))
+        later[~some] = past[~some] = np.nan                                # the wards put away have no part in it
+        self.assertAlmostEqual(explain.Score(P, past, later, some, explain.WARDS).points(rate), s.points(rate))
+        with self.assertRaises(ValueError):
+            explain.Score(P, past, later, some, explain.WARDS + (1,))
+
+    def test_judgement(self):
+        yes, small, unsure = (2.0, 0.5, 3.0), (0.9, 0.5, 1.2), (2.0, -0.1, 4.0)
+        self.assertEqual([explain.judge(*x) for x in ((yes, yes), (yes, small), (yes, unsure), (small, yes), (unsure, small))],
+                         ["helps", "stands in for something else", "stands in for something else", "only together with the others", "no"])
+        self.assertEqual([explain.verdict(x).split()[2] for x in (65.0, 64.9, 50.0)], ["explain", "add", "add"])
+        self.assertIn("hardly more", explain.verdict(49.9))
+
+    def city(self, d, closed_times=1):
+        rng = random.Random(5)
+        rows = self.rows()
+        reports, pairs = [], []
+        for r in rows:
+            pairs.append([f"A{r['id']} ST", f"B{r['id']} ST", "one", "road", "", "", "0", "", r["id"]])
+            rate = 0.12 * (4 if r["road_class"] == "major arterial" else 1) * math.exp(float(r["bins"]) / 12)
+            for year in range(2013, 2026):
+                n = sum(rng.random() < rate for _ in range(8)) * (closed_times if int(r["ward"]) in explain.CLOSED else 1)
+                for k in range(n):
+                    when = datetime.datetime(year, 1, 5, 8) + datetime.timedelta(days=7 * k)
+                    reports.append([str(when), "wildlife", "Closed", "intersection", "", f"A{r['id']} ST", f"B{r['id']} ST", "", "x"])
+        for name, head, body in (("surroundings.csv", surroundings.OUT, [[r[c] for c in surroundings.OUT] for r in rows]),
+                                 ("places.csv", places.OUT, pairs), ("dead_animals.csv", extract.OUT, reports)):
+            with open(os.path.join(d, name), "w", newline="", encoding="utf-8") as fh:
+                csv.writer(fh).writerows([head, *body])
+
+    def test_which_events_count(self):
+        with tempfile.TemporaryDirectory() as d:
+            self.city(d)
+            pairs = [["A ST", "B ST", "one", "road", "", "", "0", "", "2-0"], ["A ST", "C ST", "near", "road", "", "", "9", "", "2-1 2-2"],
+                     ["A ST", "E ST", "one", "road", "", "", "0", "", "2-2"], ["A ST", "F ST", "one", "road", "", "", "0", "", "2-1"]]
+            day = lambda when, c="B ST", kind="wildlife": [f"{when} 08:00:00", kind, "Closed", "intersection", "", "A ST", c, "", "x"]
+            for name, head, body in (("places.csv", places.OUT, pairs), ("dead_animals.csv", extract.OUT, [
+                    day("2012-12-30"), day("2013-01-05"), day("2013-01-07"), day("2013-01-10"),    # two days apart: one event; three: two
+                    day("2020-12-31"), day("2021-06-01"), day("2022-01-01"), day("2025-12-31"), day("2026-01-05"),
+                    day("2016-05-05", "C ST"), day("2023-05-05", "C ST"), day("2024-05-05", kind="domestic"),
+                    day("2014-05-05", "E ST"), day("2021-05-05", "F ST")])):
+                with open(os.path.join(d, name), "w", newline="", encoding="utf-8") as fh:
+                    csv.writer(fh).writerows([head, *body])
+            P, past, later, share, tied = explain.read(d)
+            n = [P.ids.index(i) for i in ("2-0", "2-1", "2-2")]
+            self.assertEqual((list(past[n]), list(later[n])), ([3, 0.5, 1.5], [2, 0.5, 0.5]))
+            self.assertEqual((past.sum(), later.sum()), (5, 3))
+            self.assertEqual((list(share[n]), share.min(), tied), ([1, 0.5, 0.75], 0.5, 0))     # two halves and a whole; 2021 has no part
+            # a report shared by a place in ward 2 and one in ward 1, which is put away: half of it would get past the lock
+            with open(os.path.join(d, "places.csv"), "a", newline="", encoding="utf-8") as fh:
+                csv.writer(fh).writerow(["A ST", "D ST", "near", "road", "", "", "9", "", "2-0 1-23"])
+            self.assertEqual(explain.read(d)[4], 1)
+            for flag in ("--reveal", "--open"):
+                code, out, err = run(explain, flag, d)
+                self.assertEqual(code, 1)
+                self.assertIn("the lock isn't tight", err)
+                self.assertNotIn("points", out)
+
+    def test_the_lock_and_the_choice(self):
+        """Without --open the events of the five wards are gone before anything is computed. And the
+        trees are used only if they gain enough, and learn from the past alone."""
+        seen, study, stages, worth = [], explain.Study, explain.STAGES, explain.WORTH
+
+        def look(P, past, later, wards, *rest):
+            seen.append((P, past.copy(), later.copy(), wards))
+            raise KeyboardInterrupt
+        with tempfile.TemporaryDirectory() as d:
+            self.city(d)
+            explain.Study = look
+            try:
+                for flag in ("--reveal", "--open"):
+                    with self.assertRaises(KeyboardInterrupt):
+                        run(explain, flag, d)
+            finally:
+                explain.Study = study
+            (P, past, later, wards), (_, past2, later2, _) = seen
+            real = explain.read(d)
+            put_away = np.isin(P.ward, explain.CLOSED)
+            self.assertTrue(np.isnan(past[put_away]).all() and np.isnan(later[put_away]).all())
+            for got, want in ((past, real[1]), (later, real[2])):
+                self.assertTrue(np.array_equal(got[~put_away], want[~put_away]))
+            self.assertTrue(np.array_equal(past2, real[1]) and np.array_equal(later2, real[2]))
+            self.assertEqual(wards, explain.WARDS)
+            try:
+                explain.STAGES = (5, 20)
+                for explain.WORTH, name in ((999, "regression"), (-999, "trees")):
+                    s = explain.Study(P, past, later, wards, 100, explain.one_by_one)
+                    self.assertEqual((s.name, s.groups["food"][2]), (name, "helps"))
+            finally:
+                explain.STAGES, explain.WORTH = stages, worth
+
+    def test_what_it_shows_and_what_it_keeps(self):
+        stages, explain.STAGES = explain.STAGES, (5, 20)
+        try:
+            with tempfile.TemporaryDirectory() as d:
+                self.city(d)
+                code, hidden, err = run(explain, "--cities", "1", "--boot", "100", d)
+                self.assertEqual(code, 0, err)
+                self.assertIn("600 intersections, 480 of them in the twenty wards; 31 predictors, 5 of them with gaps", hidden)
+                self.assertIn("The answer is hidden", hidden)
+                self.assertNotIn("The twenty wards, each", hidden)
+                code, shown, err = run(explain, "--reveal", "--boot", "100", d)
+                self.assertEqual(code, 0, err)
+                self.assertIn("The five wards stay closed", shown)
+                self.assertNotIn("VERDICT", shown)
+                self.assertRegex(shown, r"food +\+\d.*helps")
+                self.assertNotIn("invented", shown)
+                parts = [n for g, n, _ in explain.PREDICTORS if g == "people"]
+                self.assertEqual([n for n in parts if n in shown], [])                 # that group only as a whole
+                self.assertRegex(shown, r"litter bins \(log\) +step x 1\.[3-9]")       # it is e to the power bins / 12 there
+                code, opened, err = run(explain, "--open", "--boot", "100", d)
+                self.assertEqual(code, 0, err)
+                self.assertRegex(opened, r"VERDICT: -?\d+\.\d points: ")
+                self.assertEqual(opened.split("\nThe five wards")[0], shown.split("\nThe five wards")[0])
+                P, past, later, share, _ = explain.read(d)
+                s = explain.Score(P, past, later, np.isin(P.ward, explain.WARDS), explain.CLOSED, share)   # pulled towards the averages of the twenty
+                self.assertRegex(opened.split("\nThe five wards")[1], rf"own past, pulled +{s.points(s.own):.1f}\n")
+                self.city(d, closed_times=3)                                           # other events in the five wards:
+                self.assertEqual(run(explain, "--reveal", "--boot", "100", d)[1], shown)   # nothing shown may change
+                self.assertNotEqual(run(explain, "--open", "--boot", "100", d)[1], opened)
+                for bad in (["--boot", "5"], ["--cities", "0"], ["--boot"], ["--nope"], ["--size", "0"], ["--size", "nan"], ["--cities", "1.5"]):
+                    self.assertEqual(run(explain, *bad, d)[0], 1)
+                self.assertIn("effects 0.5 times as strong", run(explain, "--size", "0.5", "--cities", "1", "--boot", "100", d)[1])
+                os.remove(os.path.join(d, "surroundings.csv"))
+                self.assertEqual(run(explain, d)[0], 1)
+        finally:
+            explain.STAGES = stages
+
+
 class Fetch(unittest.TestCase):
     def test_records_from_a_stream(self):
         items = [{"a": "x, [1] é", "b": [1, {"c": 2}]}, {"a": 'say "value": [', "b": []}, {"n": 3}]

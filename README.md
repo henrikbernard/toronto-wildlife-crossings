@@ -124,7 +124,7 @@ Only Toronto has been looked at so far.
 
 ## Tools
 
-Python 3, standard library only. `-I` keeps Python from loading code out of the
+Python 3, standard library only, except `tools/explain`, which needs numpy. `-I` keeps Python from loading code out of the
 current folder, which matters next to downloaded files.
 
 Run them in this order:
@@ -167,6 +167,10 @@ Run them in this order:
 - `python3 -I tools/surroundings` measures what lies around each intersection: trees, water,
   food, traffic, people (`data/surroundings.csv`). It only measures. The reports of dead
   animals have no part in it; comparing comes later, by the plan of 2026-12-23 in FINDINGS.md.
+- `python3 -I tools/explain` predicts the events at an intersection from its surroundings
+  alone, for wards it hasn't learned from. Without an option it only tries the method on
+  invented cities where the truth is known (half an hour on 16 processors). `--reveal` shows the
+  answer for twenty wards, `--open` also for the five put away for the end.
 - `python3 -I tools/map` builds the data files for the map page in `map/`.
 - `python3 -I test/test_tools.py` runs the tests.
 

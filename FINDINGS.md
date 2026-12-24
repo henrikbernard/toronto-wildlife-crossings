@@ -1102,3 +1102,51 @@ Two checks against something independent. For some 77,000 requests from 2019 and
 gives the ward itself: it was ours in 94% of them, the ward next door in 6% (corners on a
 boundary), and never any other. And the shares of woods and green land around 40 random
 places came out within 2 percentage points of counting 4,000 random points in each circle.
+
+## 2026-12-23: the model is built, and hasn't been asked yet
+
+`tools/explain` carries out part B of the plan. This was written, reviewed and published before
+it was run on the real events. What the plan left open is settled like this:
+
+- **The number of trees and the strength of the regression's brake** are the best of four each
+  on the twenty wards. Nothing else is tuned.
+- **"Only chance is left"** is now calculated exactly instead of simulated. It assumes, as in the
+  first look, that a place's own past pulled towards its road class is its true rate. New: where
+  two carriageways share an event, it counts half at each, and halves scatter less. The first
+  look ignored that. It makes all points about 1 lower, so the test gets slightly stricter.
+- **A second count of cars.** The plan names vehicles a day. The City also counts vehicles an hour at
+  the intersections themselves, at some places without a daily count. It is in the group "cars" too.
+- **Closeness.** Distances count from 1 at the thing itself down to 0 at 500 m. Vehicles, bins, requests,
+  density and income count by their logarithm: from 1 to 2 is as much as from 10 to 20.
+- **The five wards are locked away by the program itself.** Their events are replaced by "not a
+  number" as soon as they are read, unless the tool is run with `--open`.
+- **The first outside library.** The tool needs numpy. The boosted trees are our own, about 40
+  lines, so nothing else was needed.
+
+**Does the method work?** It was tried on invented cities: the real intersections with their
+real surroundings, but with made-up events, so that the truth is known. Places there also
+differ for reasons that nobody measured, one by one and by neighbourhood. In how many of 16
+cities each group was said to help, first with strong effects (about one and a half times the events
+for one step up), then with effects half as strong (about a quarter more):
+
+| What is true in the city | cars | shelter | food | people |
+|---|---|---|---|---|
+| only the road matters | 0, 0 | 0, 0 | 0, 0 | 0, 0 |
+| more cars count | **16, 0** | 0, 0 | 0, 0 | 0, 0 |
+| woods and parks count | 0, 0 | **16, 16** | 0, 0 | 0, 0 |
+| litter bins count | 0, 0 | 0, 0 | **16, 10** | 0, 0 |
+| it counts who calls | 0, 0 | 0, 0 | 0, 0 | **16, 12** |
+
+The trees were used in all 8 cities where only woods and bins *together* made a difference, and in
+none of 8 where each counted on its own. The right two groups were found in those 16 cities
+with one miss, and no other group was accused.
+
+So, decided before seeing the answer, this is how to read it:
+- **"It helps" can be believed.** In 176 cities no group was accused wrongly.
+- **"No" isn't proof of nothing.** A weaker effect can be missed, and one of cars nearly always will be:
+  the size of the road already says most of what a count of cars could add.
+
+**Don't expect 100 points.** Even in these cities the model reached only 55 to 63, although
+it knew everything with an effect that can be measured. The rest is what makes single places
+different for reasons nobody measured. How much of that there is in the real city nobody
+knows; in the invented ones it was our choice. The limits of 50 and 65 in the plan stay as they are.
