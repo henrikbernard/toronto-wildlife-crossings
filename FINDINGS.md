@@ -1179,7 +1179,7 @@ place's own past does. The trees got 77.9 on the twenty, less than 2 points more
 
 **The map of bad places is partly a map of who calls.** The group that was only there to correct for
 reporting adds more than all the others together: other 311 requests, pedestrians, density and the census, taken as one.
-Which of them does it wasn't tested, on purpose. The plan said that the project then has to say so at the
+Which of them does it wasn't tested, on purpose (since split in two: see 2026-12-24 below). The plan said that the project then has to say so at the
 top, and now it does. How large that part is, this can't tell: where many people are and many call, there is
 usually more traffic too, and it was counted at only 63% of the places. So the group may also stand in for cars.
 Without it the model gets about 64 points.
@@ -1249,3 +1249,36 @@ strong effects, then with effects half as strong:
   lies, how old it is, how its streets are built and how well the City's services are known there. It would be a reason to
   ask where reports are missing.
 - *"No"* means small or nothing, not nothing: a weak effect was missed in up to 4 of 16 cities.
+
+## 2026-12-24: is it how many people, or who they are? The answer
+
+Run once the method was public (commit ec26048). Twenty wards, points:
+
+| Forecast | points |
+|---|---|
+| everything but people | 64.4 (58.4 to 69.8) |
+| with the numbers | **77.5 (71.3 to 83.1)** |
+| with the background | 64.6 (58.7 to 70.0) |
+| with both | 77.4 (71.4 to 83.0) |
+
+| Half | added to the rest | taken from the full model | by our rule |
+|---|---|---|---|
+| numbers | +13.1 (11.4 to 14.9) | +12.7 (10.9 to 14.7) | **helps** |
+| background | +0.3 (-0.7 to 1.3) | -0.1 (-0.7 to 0.5) | no |
+
+**It is how much goes on at a corner, not who lives around it.** All of what the group gave comes from the numbers:
+other 311 requests, pedestrians and density. The census background of the neighbourhood adds nothing we can
+see, not even when the numbers aren't known. In the invented cities the method found an effect of the background in all 32
+cities where it was strong, and in 25 of 32 where it was half as strong. So a large one is unlikely.
+
+What follows from it: a map corrected for who calls has to take out how much goes on at a corner, and doesn't
+need to know anything about its residents.
+
+What it doesn't show:
+- **A weak effect** could have been missed.
+- The census gives averages for 158 neighbourhoods. Differences *within* a neighbourhood can't be seen.
+- The share of detached houses also comes from the census. It was in the group "food" from the start, together with
+  the zoning, and may have taken over a little of what the background could say.
+- These are reports that name an intersection, about a quarter of all. For animals reported at an address
+  it may be different.
+- It is a second look at the same twenty wards, decided after the first answer.

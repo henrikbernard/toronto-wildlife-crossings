@@ -22,9 +22,9 @@ these animals may have been hit *because* they were sick.
 **And this: the map is partly a map of who calls.** We let a program predict where dead animals
 are reported in wards it had never seen, knowing only what lies around each intersection. It
 got 79 points of 100 (0: all places alike, 100: only chance is left), about as many as from the
-place's own past. What helped most, after the size and shape of the road, was a group of facts about people: how much
-they use 311 for *other* things, how many walk by, and who lives around there. That group was only meant to
-correct for who reports. Part of it may be that busy corners have more of everything. Either way, a
+place's own past. What helped most, after the size and shape of the road, was how many people are around and how much
+they use 311 for *other* things. Who lives in the neighbourhood (age, income, language and so on, from the census)
+made no difference that we could see. Part of it may be that busy corners have more of everything. Either way, a
 place without reports hasn't been shown to be safe.
 
 - **The same intersections come back year after year.** Split the years into two
