@@ -141,8 +141,8 @@ Run them in this order:
 - `python3 -I tools/fetch` downloads the yearly 311 files and the map background
   (intersections, street centrelines, ravine areas), the traffic counts, the city's
   bridges and culverts, its council districts, the speed limits in its by-law, and what lies
-  around the intersections (woods, parks, water, zoning, litter bins, garbage collection,
-  wards, the census) into `data/raw/` (about 290 MB; not in git). For the speed limits it reads through a file of
+  around the intersections (woods, single trees, parks, water, zoning, litter bins, garbage collection,
+  wards, the census) into `data/raw/` (about 500 MB; not in git). For the speed limits it reads through a file of
   over 1 GB, which takes a minute or more.
 - `python3 -I tools/extract` writes all dead-animal requests into `data/dead_animals.csv`,
   those about sick or injured animals into `data/sick_animals.csv`, and warns if a request

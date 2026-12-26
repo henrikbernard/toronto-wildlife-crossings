@@ -2255,6 +2255,43 @@ class Surroundings(unittest.TestCase):
         with self.assertRaises(ValueError):
             surroundings.Regions([("nowhere", [])])
 
+    def test_an_area_far_outside_the_city_is_refused(self):
+        far, hole, near = self.box(0, 0, 10 ** 6, 100), self.box(10, 10, 20, 20), self.box(0, 0, 100, 100)
+        self.assertEqual([len(r) for r in ravines.outline([near, hole])], [5, 5])
+        for rings in ([far, hole], [near, far]):                           # not the hole as if it were land
+            with self.assertRaises(ValueError):
+                ravines.outline(rings)
+        row = lambda *polygons: {"geometry": json.dumps({"type": "MultiPolygon", "coordinates": polygons})}
+        self.assertEqual([len(p) for p in surroundings.shapes(row([near, hole], [near]))], [2, 1])
+        with self.assertRaises(ValueError):
+            surroundings.shapes(row([near], [far, hole]))
+
+    def test_a_zip_that_lies_about_its_size(self):
+        b = io.BytesIO()
+        with zipfile.ZipFile(b, "w", zipfile.ZIP_DEFLATED) as z:
+            z.writestr("a", b"0" * 5000)
+        was, surroundings.MAX_PART = surroundings.MAX_PART, 5000
+        try:
+            with zipfile.ZipFile(b) as z:
+                self.assertEqual(len(surroundings.unpacked(z, "a")), 5000)
+                surroundings.MAX_PART = 4999
+                with self.assertRaises(ValueError):
+                    surroundings.unpacked(z, "a")
+            lie = bytearray(b.getvalue())
+            at = lie.rfind(b"PK\x01\x02") + 24                             # the size in the zip's own list of files
+            lie[at:at + 4] = struct.pack("<I", 10)
+            with zipfile.ZipFile(io.BytesIO(bytes(lie))) as z:
+                with self.assertRaises((ValueError, zipfile.BadZipFile)):
+                    surroundings.unpacked(z, "a")
+            b = io.BytesIO()
+            with zipfile.ZipFile(b, "w", zipfile.ZIP_BZIP2) as z:
+                z.writestr("a", b"0")
+            with zipfile.ZipFile(b) as z:
+                with self.assertRaises(ValueError):
+                    surroundings.unpacked(z, "a")
+        finally:
+            surroundings.MAX_PART = was
+
     def test_spots(self):
         s = surroundings.Spots([(0, 0), (0, 250), (0, 251), (-249, 0), (300, 300), (0, 0)])
         self.assertEqual((s.count(0, 0), s.count(5000, 0)), (4, 0))
@@ -2617,6 +2654,15 @@ class Explain(unittest.TestCase):
         self.assertAlmostEqual(explain.Score(P, past, later, some, explain.WARDS).points(rate), s.points(rate))
         with self.assertRaises(ValueError):
             explain.Score(P, past, later, some, explain.WARDS + (1,))
+
+    def test_draws_that_say_nothing(self):
+        v = np.arange(1000, dtype=float)
+        whole = explain.middle(v)
+        self.assertEqual(whole, tuple(np.percentile(v, [2.5, 97.5])))
+        v[500] = np.nan
+        self.assertAlmostEqual(explain.middle(v)[0], whole[0], delta=1)    # one bad draw doesn't cost the interval
+        v[:51] = np.nan
+        self.assertTrue(np.isnan(explain.middle(v)).all())                 # many do
 
     def test_judgement(self):
         yes, small, unsure = (2.0, 0.5, 3.0), (0.9, 0.5, 1.2), (2.0, -0.1, 4.0)

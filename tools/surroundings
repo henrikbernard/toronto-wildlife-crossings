@@ -79,7 +79,7 @@ def sibling(name):
 
 
 extract, places, ravines, passages = (sibling(n) for n in ("extract", "places", "ravines", "passages"))
-xy, in_city, CAP = ravines.xy, ravines.in_city, ravines.CAP
+xy, in_city, metres, CAP = ravines.xy, ravines.in_city, ravines.outline, ravines.CAP
 
 ROADS = ("major arterial", "minor arterial", "collector", "local")
 REACH = 250.0                 # the circle, metres
@@ -88,7 +88,7 @@ WARD_M = 300.0                # wards this close count as near
 YEARS = range(2013, 2021)     # the years the model learns from
 HOURS = {"14": 14, "8R": 8, "8S": 8}
 FASTEST = 100                 # km/h; no street here has a limit over 80
-MAX_PART = 256 * 1024 * 1024  # refuse a part of a zip that claims to unpack to more
+MAX_PART = 256 * 1024 * 1024  # refuse a part of a zip that unpacks to more
 GREEN = {"Park", "OTHER_HYDRO", "OTHER_GOLFCOURSE", "OTHER_CEMETERY", "OTHER_CITY", "OTHER_TRCA", "OTHER_PROVINCIAL_FEDERAL",
          "Golf Course", "Open Green Space", "Hydro Field/Utility Corridor", "Cemetery", "Orphaned Space", "OTHER_UNKNOWN"}
 NOT_GREEN = {"Building Grounds", "OTHER_ROAD", "Civic Centre Square", "Traffic Island", "Boulevard", "Cul de Sac"}
@@ -136,11 +136,6 @@ def table(path, needs):
         if missing:
             raise ValueError(f"{os.path.basename(path)} has no column {', '.join(missing)}")
         return [{c: r[c] for c in needs} for r in rd]
-
-
-def metres(rings):
-    """Rings of (lon, lat) as rings of (x, y) in metres. One with a point far outside the city is dropped."""
-    return [[xy(p[1], p[0]) for p in ring] for ring in rings if all(in_city(p[0], p[1]) for p in ring)]
 
 
 def shapes(row):
@@ -249,6 +244,20 @@ class Spots:
                    for px, py in self.cells.get((i, j), ()) if math.hypot(px - x, py - y) <= REACH)
 
 
+def unpacked(z, name):
+    """The bytes of a file in a zip, refusing one larger than expected, whatever the zip says about its size."""
+    part = z.getinfo(name)
+    if part.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):   # the others don't keep to the limit below
+        raise ValueError(f"{name} is packed in an unexpected way")
+    data = b""
+    if part.file_size <= MAX_PART:
+        with z.open(part) as f:
+            data = f.read(MAX_PART + 1)
+    if max(part.file_size, len(data)) > MAX_PART:
+        raise ValueError(f"{name} unpacks to more than expected")
+    return data
+
+
 def dbf(data):
     """The table that comes with a shapefile, as dicts of text."""
     if len(data) < 33:
@@ -280,9 +289,7 @@ def collection_areas(path):
         names = [n for n in z.namelist() if n.lower().endswith(".dbf")]
         if len(names) != 1:
             raise ValueError("expected one .dbf in the map of garbage collection")
-        if z.getinfo(names[0]).file_size > MAX_PART:
-            raise ValueError("the map of garbage collection unpacks to more than expected")
-        rows = dbf(z.read(names[0]))
+        rows = dbf(unpacked(z, names[0]))
     if len(rows) != len(outlines):
         raise ValueError("the map of garbage collection has a different number of outlines and names")
     out = []
@@ -307,9 +314,7 @@ def census(path):
     ns = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
 
     def part(z, name):
-        if z.getinfo(name).file_size > MAX_PART:
-            raise ValueError("the census file unpacks to more than expected")
-        data = z.read(name)
+        data = unpacked(z, name)
         if b"<!DOCTYPE" in data or b"<!ENTITY" in data:
             raise ValueError("the census file isn't a plain spreadsheet")
         return ElementTree.fromstring(data)

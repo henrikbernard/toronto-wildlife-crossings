@@ -60,6 +60,14 @@ def xy(lat, lon):
     return (lon - LON0) * M_DEG * KX, (lat - LAT0) * M_DEG
 
 
+def outline(rings):
+    """The rings of one area, (lon, lat), in metres. One that reaches far outside the city isn't what these files
+    hold. Leaving out the ring would turn its holes into land, so the file is refused."""
+    if not all(in_city(p[0], p[1]) for ring in rings for p in ring):
+        raise ValueError("an area reaches far outside the city")
+    return [[xy(p[1], p[0]) for p in ring] for ring in rings]
+
+
 class Areas:
     """Polygons (each a list of rings of (x, y) in metres) with a distance lookup."""
 
@@ -176,8 +184,7 @@ def main(argv):
         with open(os.path.join(data, "places.csv"), newline="", encoding="utf-8") as fh:
             places = {(r["street_a"], r["street_b"]): r for r in csv.DictReader(fh)}
         reports = wildlife_at_intersections(os.path.join(data, "dead_animals.csv"), opts["--from"])
-        areas = Areas([[[xy(lat, lon) for lon, lat in ring] for ring in rings if all(in_city(*p) for p in ring)]
-                       for rings in read_shp(os.path.join(data, "raw", "ravine.zip"))])
+        areas = Areas([outline(rings) for rings in read_shp(os.path.join(data, "raw", "ravine.zip"))])
         per, lost = events_per_crossing(reports, places, opts["--days"], {c["id"] for c in listed})
     except (OSError, ValueError, KeyError, csv.Error, zipfile.BadZipFile) as e:
         print(f"could not read the inputs: {e} (run tools/fetch, tools/extract and tools/places first)", file=sys.stderr)

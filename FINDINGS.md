@@ -1282,3 +1282,18 @@ What it doesn't show:
 - These are reports that name an intersection, about a quarter of all. For animals reported at an address
   it may be different.
 - It is a second look at the same twenty wards, decided after the first answer.
+
+## 2026-12-26: a review that was missing, and the numbers stand
+
+The README says that two other AI models review every change before it is kept. For `tools/surroundings` and
+`tools/explain` one of the two had run out of quota, and the answers above were published after a single
+review. The second one has now been made. It found no way for the answer to leak into the model and nothing wrong
+with the scoring. It did find three small flaws, now fixed:
+- An area reaching far outside the city could have lost its outline and kept its holes, which would then have counted
+  as land. No area in the City's files does, and from now on the tools stop with an error if one ever should.
+  `tools/ravines` and `tools/stretches` had the same flaw.
+- One useless draw among the 2,000 behind an interval would have cost the whole interval. There was none.
+- A damaged zip file could have filled the computer's memory.
+
+Everything was computed again afterwards: the measurements are the same to the last digit, and so is every number
+for the twenty wards.

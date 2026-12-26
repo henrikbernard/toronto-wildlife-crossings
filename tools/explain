@@ -379,6 +379,15 @@ class Score:
         return float(got[0]) if one else got
 
 
+def middle(values):
+    """The 95% interval of what the draws gave. A draw that says nothing (no events in it) is left out; if
+    that happens more than once in twenty, there is no interval."""
+    got = values[~np.isnan(values)]
+    if len(values) - len(got) > len(values) // 20:
+        return np.nan, np.nan
+    return tuple(np.percentile(got, [2.5, 97.5]))
+
+
 def judge(added, removed):
     """added and removed: (points, low, high) for adding the group to the road, and for taking it from the full model."""
     first, second = (g[0] >= HELPS and g[1] > 0 for g in (added, removed))
@@ -435,11 +444,11 @@ class Study:
 
     def gain(self, more, less):
         a, b = self.forecasts[more], self.forecasts[less]
-        low, high = np.percentile(self.score.points(a, self.draws) - self.score.points(b, self.draws), [2.5, 97.5])
+        low, high = middle(self.score.points(a, self.draws) - self.score.points(b, self.draws))
         return self.score.points(a) - self.score.points(b), low, high
 
     def interval(self, forecast):
-        return self.score.points(forecast), *np.percentile(self.score.points(forecast, self.draws), [2.5, 97.5])
+        return self.score.points(forecast), *middle(self.score.points(forecast, self.draws))
 
 
 def verdict(points):

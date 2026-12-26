@@ -425,9 +425,7 @@ def main(argv):
             places = {(r["street_a"], r["street_b"]): r for r in csv.DictReader(fh)}
         reports = wildlife_at_intersections(os.path.join(data, "dead_animals.csv"), first, last)
         at, _ = crossing_events(reports, places, o["--days"], listed)
-        areas = ravines.Areas([[[ravines.xy(lat, lon) for lon, lat in ring] for ring in rings
-                                if all(ravines.in_city(*p) for p in ring)]
-                               for rings in read_shp(os.path.join(data, "raw", "ravine.zip"))])
+        areas = ravines.Areas([ravines.outline(rings) for rings in read_shp(os.path.join(data, "raw", "ravine.zip"))])
         found, _, _ = passages.read_structures(os.path.join(data, "raw", "structures.csv"))
     except (OSError, ValueError, KeyError, csv.Error, zipfile.BadZipFile) as e:
         print(f"could not read the inputs: {e} (run tools/fetch, tools/extract and tools/places first)", file=sys.stderr)

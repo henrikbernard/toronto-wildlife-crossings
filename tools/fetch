@@ -8,7 +8,7 @@ Asks the city's open data catalogue (CKAN) for each dataset's file list.
   our copy was downloaded (the current year's file changes monthly), or with --force.
 - The background for the map (intersections, street centrelines, ravine areas), the
   traffic counts, the city's four community council districts, and what lies around the
-  intersections (trees, parks, water, zoning, litter bins, wards, the census): fetched once. The city refreshes these daily, and a few
+  intersections (woods, single trees, parks, water, zoning, litter bins, wards, the census): fetched once. The city refreshes these daily, and a few
   new streets or counts don't matter here, so they are fetched again only with --force.
 - The speed limits in the traffic by-law, also fetched once. The city publishes them only
   inside one file of all its traffic and parking rules, over 1 GB. It is read as it
@@ -45,6 +45,9 @@ BACKGROUND = [
     ("bridge-structure", "bridges-structure - 4326.csv", "structures.csv", "csv:LOC_DESC"),
     # what tools/surroundings measures around each intersection
     ("topographic-mapping-treed-area", "Treed Area WGS84", "trees.zip", "shp"),
+    # single trees: those the City looks after, with species and trunk; and all that can be seen from the air
+    ("street-tree-data", "Current Street Tree Data - 4326.csv", "street_trees.csv", "csv:geometry"),
+    ("topographic-mapping-physical-location-of-trees", "Tree Point", "tree_points.zip", "shp"),
     ("green-spaces", "Green Spaces - 4326.csv", "green_spaces.csv", "csv:geometry"),
     ("topographic-mapping-waterbodies-and-rivers", "Water Body - 4326.csv", "water.csv", "csv:geometry:200"),
     ("litter-bin-collection-frequency", "Litter Bin Collection Frequency - 4326.csv", "litter_bins.csv", "csv:geometry"),
