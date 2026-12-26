@@ -196,13 +196,15 @@ Run them in this order:
   by the plan of 2026-12-26 in FINDINGS.md: from each place's past alone, with its surroundings, and with single trees as well.
   Without an option it asks whether one year can tell them apart. `--back` tries them on 2023 to 2026,
   `--write` writes `forecast/2027.csv`, once, and `--score` says how they did when 2027 is over.
-- `python3 -I tools/map` builds the data files for the map page in `map/`.
+- `python3 -I tools/map` builds the data files for the map page in `map/`. Run `tools/stretches` and
+  `tools/odd --reveal` first, or the map comes without the fence stretches and the odd places.
 - `python3 -I test/test_tools.py` runs the tests.
 
 ## Map
 
-`map/index.html` is the page; `tools/map` writes the three `.json` files it loads (not in
-git). To look at it: `python3 -m http.server -d map`, then open http://localhost:8000.
+`map/index.html` is the page; `tools/map` writes the four `.json` files it loads (not in
+git). It shows every reported intersection, the 25 odd places and the 25 busiest stretches where a
+fence could run, each with a switch and a table. To look at it: `python3 -m http.server -d map`, then open http://localhost:8000.
 It draws the city's own ravine areas, rivers and main roads as background, because a
 published page can't load map tiles from elsewhere.
 

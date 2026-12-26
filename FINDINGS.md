@@ -1718,3 +1718,16 @@ places where a wall or a barrier leaves an animal on the road, and where along t
 - Whether one person near there reports every animal. The data has no names of callers, and that is as it should be.
 - That these are the worst places. They are the most surprising ones. The busiest are on the shortlist.
 - As everywhere here: reports, not deaths.
+
+## 2026-12-26: the odd places and the fence stretches are on the map
+
+The map now shows the 25 odd places (a diamond) and the 25 busiest stretches where a fence could run (a line), next to the ravines. Each can be switched
+off, and each has its table on the page. The numbers are the ones above and those of 2026-12-20; nothing was worked out anew.
+
+Seen side by side, the two lists meet: **nine of the 25 stretches touch an odd place, among them six of the first seven.** The stretch ranked first,
+Sheppard Ave E from Meadowvale Rd to Twyn Rivers Dr, lies exactly between two of them.
+
+That is less of a coincidence than it looks, so it is no second proof. A stretch is given part of the events at the corners where it ends, so a corner with far more events
+than expected also lifts the stretch beside it. It does say where a fence and a visit would be about the same animals.
+
+Also put right: names such as McCowan Rd were written "Mccowan".

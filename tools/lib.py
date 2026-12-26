@@ -140,11 +140,12 @@ def interval(stat, groups, boot, rng):
 
 
 def nice(name):
-    """BAYVIEW AVE -> Bayview Ave; O'CONNOR -> O'Connor; SEWELL'S -> Sewell's."""
+    """BAYVIEW AVE -> Bayview Ave; O'CONNOR -> O'Connor; SEWELL'S -> Sewell's; MCCOWAN -> McCowan."""
     words = []
     for w in name.split():
         head, sep, tail = w.partition("'")
-        words.append(head.capitalize() + sep + (tail.capitalize() if len(tail) > 1 else tail.lower()))
+        head = "Mc" + head[2:].capitalize() if head.upper().startswith("MC") else head.capitalize()
+        words.append(head + sep + (tail.capitalize() if len(tail) > 1 else tail.lower()))
     return " ".join(words)
 
 

@@ -5,14 +5,17 @@ Usage: python3 -I tools/map [--days N] [--from YEAR] [data_dir] [map_dir]
        (defaults: 3 days, 2013, data, map)
 Reads  data/dead_animals.csv, data/places.csv (from tools/places),
        data/raw/ravine.zip (the city's ravine protection areas, a shapefile),
-       data/raw/centreline.csv (shoreline, rivers, expressways, main roads)
-Writes map/hotspots.json  one record per reported intersection, busiest first
+       data/raw/centreline.csv (shoreline, rivers, expressways, main roads),
+       and if they are there data/odd.csv (tools/odd --reveal) and data/stretches.csv (tools/stretches)
+Writes map/hotspots.json  one record per reported intersection, busiest first. Those on the list of tools/odd
+                          say what was expected there
+       map/stretches.json the busiest stretches where a fence could run, with their line
        map/basemap.json   the background, simplified to keep it small
        map/summary.json   the totals the page quotes
 
-map/index.html is the page itself, written by hand. It loads these three files, so
+map/index.html is the page itself, written by hand. It loads these four files, so
 open it through a web server:  python3 -m http.server -d map   then http://localhost:8000
-Coordinates in basemap.json are whole numbers: 1/100000 of a degree east and north of
+Coordinates in basemap.json and stretches.json are whole numbers: 1/100000 of a degree east and north of
 LON0, LAT0 (about 0.8 m and 1.1 m).
 """
 import collections, csv, datetime, json, math, os, struct, sys, zipfile
@@ -27,6 +30,7 @@ LAYERS = {"Expressway": "express", "Major Arterial": "arterial", "River": "water
           "Creek/Tributary": "water", "Major Shoreline": "shore", "Minor Shoreline (Land locked)": "shore"}
 # Roughly the city, with room to spare: a shape with a point outside is left out.
 LAT, LON = (43.4, 44.0), (-79.9, -78.9)
+STRETCHES = 25                                 # how many are drawn, from the top of the ranking
 
 
 def inside(lon, lat):
@@ -88,25 +92,94 @@ def ravines(zpath, tol=12, min_area=2000):
     return out
 
 
-def lines(centreline_rows, tol=8):
+def drawn(geometry, tol):
+    """The parts of a line of the centreline file, each [x, y, x, y, ...] on the grid."""
+    geom, out = json.loads(geometry), []
+    for part in geom["coordinates"] if geom["type"] == "MultiLineString" else [geom["coordinates"]]:
+        lonlat = [(float(p[0]), float(p[1])) for p in part]
+        if not all(inside(x, y) for x, y in lonlat):
+            continue
+        pts = simplify([grid(x, y) for x, y in lonlat], tol)
+        if len(pts) >= 2:
+            out.append([c for p in pts for c in p])
+    return out
+
+
+def lines(centreline_rows, tol=8, keep=None):
+    """{layer: its lines}. keep: {street segment id: None}, filled with the segments' geometry on the way."""
     out = collections.defaultdict(list)
     for r in centreline_rows:
+        if keep is not None and r.get("CENTRELINE_ID") in keep:
+            keep[r["CENTRELINE_ID"]] = r["geometry"]
         layer = LAYERS.get(r.get("FEATURE_CODE_DESC"))
         if not layer:
             continue
         try:
-            geom = json.loads(r["geometry"])
-            parts = geom["coordinates"] if geom["type"] == "MultiLineString" else [geom["coordinates"]]
-            for part in parts:
-                lonlat = [(float(p[0]), float(p[1])) for p in part]
-                if not all(inside(x, y) for x, y in lonlat):
-                    continue
-                pts = simplify([grid(x, y) for x, y in lonlat], tol)
-                if len(pts) >= 2:
-                    out[layer].append([c for p in pts for c in p])
+            parts = drawn(r["geometry"], tol)
         except (ValueError, KeyError, IndexError, TypeError):
             continue  # one unreadable line only leaves a gap in the background
+        if parts:
+            out[layer] += parts
     return dict(out)
+
+
+def optional(path):
+    """Rows of a table that another tool may not have made yet."""
+    if not os.path.exists(path):
+        return []
+    with open(path, newline="", encoding="utf-8") as fh:
+        return list(csv.DictReader(fh))
+
+
+def stretch_records(rows, shapes):
+    """The ranked stretches for the page. shapes: {street segment id: geometry}."""
+    out = []
+    for r in rows:
+        missing = [i for i in r["ids"].split() if not shapes.get(i)]
+        if missing:
+            raise ValueError(f"centreline.csv has no segment {missing[0]} of a stretch: run tools/stretches again")
+        line = [part for i in r["ids"].split() for part in drawn(shapes[i], 2)]
+        if not line:
+            raise ValueError(f"stretch {r['rank']} of stretches.csv has no line in centreline.csv: run tools/stretches again")
+        out.append({"rank": int(r["rank"]), "street": r["street"], "from": end_name(r["from"]), "to": end_name(r["to"]),
+                    "length_m": int(r["length_m"]),
+                    "per_year": float(r["per_year"]), "per_km_year": float(r["per_km_year"]), "address_share": float(r["address_share"]),
+                    "passage": r["passage"], "line": line})
+    return sorted(out, key=lambda s: s["rank"])
+
+
+def ramp(street):
+    return street.endswith((" Ramp", " Trl"))
+
+
+def without_ramps(name):
+    """The streets that meet at a corner, without its ramps and trails if two others are left."""
+    streets = name.split(" / ")
+    roads = [s for s in streets if not ramp(s)]
+    return " / ".join(roads if len(roads) >= 2 else streets)
+
+
+def end_name(name):
+    """What a stretch ends at: the streets there, or one ramp or trail if there is nothing else."""
+    streets = [s for s in name.split(" & ") if s != "more"]
+    return " / ".join([s for s in streets if not ramp(s)] or streets[:1])
+
+
+def mark_odd(recs, places, rows):
+    """Tell the records of the places on the list of tools/odd what was expected there."""
+    by_name, at = {r["name"]: r for r in recs}, {}
+    for (a, b), p in places.items():
+        rec = by_name.get(f"{nice(a)} / {nice(b)}") if p["match"] in ("one", "near") else None
+        for ident in p["ids"].split() if rec else ():
+            if ident not in at or rec["events"] > at[ident]["events"]:
+                at[ident] = rec                     # the name most reports use for it
+    for r in rows:
+        if r["kind"] != "more":
+            continue
+        if r["id"] not in at:
+            raise ValueError(f"nothing was reported at {r['intersection']}, which is on the list of odd places: run tools/odd --reveal again")
+        at[r["id"]]["odd"] = {"rank": int(r["rank"]), "name": without_ramps(r["intersection"]), "events": float(r["events"]), "expected": float(r["expected"]),
+                              "recent": float(r["events_2022_2026"]), "recent_expected": float(r["expected_2022_2026"]), "ravine_m": float(r["ravine_m"])}
 
 
 def records(reports, places, days):
@@ -191,8 +264,14 @@ def main(argv):
         reports = wildlife_at_intersections(os.path.join(data, "dead_animals.csv"), opts["--from"])
         with open(os.path.join(data, "places.csv"), newline="", encoding="utf-8") as fh:
             places = {(r["street_a"], r["street_b"]): r for r in csv.DictReader(fh)}
+        whole = opts["--from"] <= 2013              # both lists count from 2013 on, so a map of later years goes without them
+        odd = optional(os.path.join(data, "odd.csv")) if whole else []
+        ranked = [r for r in optional(os.path.join(data, "stretches.csv")) if r["rank"]] if whole else []
+        ranked = [r for r in ranked if int(r["rank"]) <= STRETCHES]
+        shapes = {i: None for r in ranked for i in r["ids"].split()}
         with open(os.path.join(data, "raw", "centreline.csv"), newline="", encoding="utf-8-sig") as fh:
-            base = lines(csv.DictReader(fh))
+            base = lines(csv.DictReader(fh), keep=shapes)
+        fences = stretch_records(ranked, shapes)
         base["ravine"] = ravines(os.path.join(data, "raw", "ravine.zip"))
     except (OSError, ValueError, KeyError, csv.Error, zipfile.BadZipFile, struct.error) as e:
         print(f"could not read the inputs: {e!r} (run tools/fetch, tools/extract and tools/places first)", file=sys.stderr)
@@ -202,19 +281,22 @@ def main(argv):
         return 1
     try:
         recs, years = records(reports, places, opts["--days"])
+        mark_odd(recs, places, odd)
     except (ValueError, KeyError, IndexError) as e:
         print(e, file=sys.stderr)
         return 1
     os.makedirs(out, exist_ok=True)
     base["origin"] = [LON0, LAT0]
     write_json(os.path.join(out, "basemap.json"), json.dumps(base, separators=(",", ":")))
-    # one record per line, so the file can be read and compared by eye
-    write_json(os.path.join(out, "hotspots.json"),
-               "[\n" + ",\n".join(json.dumps(r, separators=(",", ":"), ensure_ascii=False) for r in recs) + "\n]\n")
+    for name, made in (("hotspots.json", recs), ("stretches.json", fences)):       # one record per line, so the file can be read and compared by eye
+        write_json(os.path.join(out, name),
+                   "[\n" + ",\n".join(json.dumps(r, separators=(",", ":"), ensure_ascii=False) for r in made) + "\n]\n")
     summary = summarise(recs, years, reports, opts["--days"])
     write_json(os.path.join(out, "summary.json"), json.dumps(summary, indent=1) + "\n")
-    for name in ("basemap.json", "hotspots.json", "summary.json"):
+    for name in ("basemap.json", "hotspots.json", "stretches.json", "summary.json"):
         print(f"{name}: {os.path.getsize(os.path.join(out, name)) / 1e6:.2f} MB")
+    print(f"{sum('odd' in r for r in recs)} odd places and {len(fences)} stretches on it"
+          + ("" if odd and fences else " (tools/odd --reveal and tools/stretches make the files for them)" if whole else " (only on a map from 2013 on)"))
     print(json.dumps({k: summary[k] for k in ("all", "placed", "several", "none", "placed_offroad")}))
     return 0
 

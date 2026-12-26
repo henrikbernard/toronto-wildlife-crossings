@@ -407,10 +407,48 @@ class Map(unittest.TestCase):
         ])
         self.assertEqual(got, {"water": [[0, 0, 2000, 0]], "arterial": [[0, 1000, 1000, 1000]]})
 
+    def test_lines_keep_the_segments_asked_for(self):
+        geom = json.dumps({"type": "LineString", "coordinates": [[-79.64, 43.58], [-79.63, 43.58]]})
+        shapes = {"7": None, "9": None}
+        got = mapper.lines([{"CENTRELINE_ID": "7", "FEATURE_CODE_DESC": "Local", "geometry": geom},
+                            {"CENTRELINE_ID": "8", "FEATURE_CODE_DESC": "Major Arterial", "geometry": geom}], keep=shapes)
+        self.assertEqual((got, shapes), ({"arterial": [[0, 0, 1000, 0]]}, {"7": geom, "9": None}))
+
+    def test_stretches(self):
+        geom = lambda *pts: json.dumps({"type": "LineString", "coordinates": pts})
+        row = {"rank": "2", "street": "A Ave", "from": "B St & B St Trl & D Rd", "to": "C Ramp & E Ramp & more", "length_m": "300", "per_year": "1.50", "per_km_year": "5.00",
+               "address_share": "0.25", "passage": "", "ids": "7 9"}
+        shapes = {"7": geom([-79.64, 43.58], [-79.63, 43.58]), "9": geom([-79.63, 43.58], [-79.62, 43.59])}
+        got = mapper.stretch_records([row, dict(row, rank="1", ids="9")], shapes)
+        self.assertEqual([(s["rank"], s["line"]) for s in got], [(1, [[1000, 0, 2000, 1000]]), (2, [[0, 0, 1000, 0], [1000, 0, 2000, 1000]])])
+        self.assertEqual((got[1]["from"], got[1]["to"], got[1]["length_m"], got[1]["address_share"]), ("B St / D Rd", "C Ramp", 300, 0.25))
+        with self.assertRaisesRegex(ValueError, "no segment 9 .* tools/stretches"):   # the centreline file is newer than the ranking
+            mapper.stretch_records([row], {"7": shapes["7"], "9": None})
+        with self.assertRaisesRegex(ValueError, "stretch 2 .* no line"):              # nothing of it lies in the city
+            mapper.stretch_records([row], {"7": geom([0, 0], [1, 1]), "9": geom([0, 0], [1, 1])})
+
+    def test_odd_places(self):
+        self.assertEqual(mapper.without_ramps("A St / B Rd / A N B Ramp / B Rd Trl"), "A St / B Rd")
+        self.assertEqual(mapper.without_ramps("A St / A N B Ramp"), "A St / A N B Ramp")
+        recs = [{"name": "A St / C St", "events": 3}, {"name": "A St / B St", "events": 30}, {"name": "X St / Y St", "events": 9}]
+        at = lambda ids, match="one": {"match": match, "ids": ids}
+        places = {("A ST", "C ST"): at("1"), ("A ST", "B ST"): at("1"), ("X ST", "Y ST"): at("2 3", "several"), ("Q ST", "Z ST"): at("4")}
+        row = {"kind": "more", "rank": "1", "id": "1", "intersection": "A St / B St / C St", "events": "33", "expected": "10.4",
+               "events_2022_2026": "12", "expected_2022_2026": "3.6", "ravine_m": "20.5"}
+        mapper.mark_odd(recs, places, [row, dict(row, kind="fewer", id="2")])
+        self.assertEqual([("odd" in r) for r in recs], [False, True, False])          # the name most reports use for it
+        self.assertEqual(recs[1]["odd"], {"rank": 1, "name": "A St / B St / C St", "events": 33, "expected": 10.4, "recent": 12,
+                                          "recent_expected": 3.6, "ravine_m": 20.5})
+        for lost in ("2", "4", "5"):                                                  # not placed for sure, not reported, unknown
+            with self.assertRaisesRegex(ValueError, "tools/odd --reveal again"):
+                mapper.mark_odd(recs, places, [dict(row, id=lost)])
+        self.assertEqual(mapper.optional(os.path.join("no", "such", "odd.csv")), [])
+
     def test_nice(self):
         self.assertEqual(mapper.nice("O'CONNOR DR"), "O'Connor Dr")
         self.assertEqual(mapper.nice("SEWELL'S RD"), "Sewell's Rd")
         self.assertEqual(mapper.nice("BAYVIEW AVE"), "Bayview Ave")
+        self.assertEqual(mapper.nice("MCCOWAN RD"), "McCowan Rd")
 
     def test_records_and_summary(self):
         t = lambda y, m, d: datetime.datetime(y, m, d, 9)

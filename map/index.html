@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Dead wildlife reports in Toronto</title>
-<meta name="claude:search" content="An interactive map of Toronto showing where residents asked the city to pick up dead wildlife, by intersection, from 2013 on. Circles are sized by the number of events and drawn over the city's ravines, rivers and main roads; you can pan, zoom, filter by how busy a place is, and read the busiest places in a table. Also called a roadkill hotspot map or a 311 dead animal map.">
+<meta name="claude:search" content="An interactive map of Toronto showing where residents asked the city to pick up dead wildlife, by intersection, from 2013 on. Circles are sized by the number of events and drawn over the city's ravines, rivers and main roads; dark diamonds mark 25 places with far more than expected, green lines the stretches where a fence could run. You can pan, zoom, filter, and read all of it in tables. Also called a roadkill hotspot map or a 311 dead animal map.">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&family=Source+Serif+4:opsz,wght@8..60,600&display=swap" rel="stylesheet">
 <style>
@@ -20,6 +20,7 @@
   --line-strong: #c3c8bd;
   --road: #257de0;      /* a road reaches the place */
   --trail: #f47230;     /* only trails or park paths do */
+  --fence: #00b894;     /* a stretch where a fence could run */
   --ravine: #cbdfc1;
   --water: #a9bfcd;
   --street: #cfd2cb;
@@ -38,6 +39,7 @@
     --line-strong: #454a43;
     --road: #338ced;
     --trail: #e76624;
+    --fence: #00a888;
     --ravine: #263b22;
     --water: #3c5567;
     --street: #353934;
@@ -54,6 +56,7 @@
   --line-strong: #454a43;
   --road: #338ced;
   --trail: #e76624;
+  --fence: #00a888;
   --ravine: #263b22;
   --water: #3c5567;
   --street: #353934;
@@ -134,15 +137,18 @@ canvas.dragging { cursor: grabbing; }
 #tip .note { color: var(--ink-2); margin-top: 6px; }
 
 .key { display: flex; flex-wrap: wrap; gap: 8px 22px; font-size: 0.875rem; color: var(--ink-2); align-items: center; }
+[hidden] { display: none !important; }
 .key span { display: inline-flex; align-items: center; gap: 7px; }
 .dot { width: 12px; height: 12px; border-radius: 50%; display: inline-block; }
 .dot.road { background: var(--road); }
 .dot.trail { background: var(--trail); }
 .dot.ring { border: 2px solid var(--road); }
+.dia { width: 10px; height: 10px; background: var(--ink); transform: rotate(45deg); display: inline-block; margin: 0 2px; }
 .sw { width: 18px; height: 12px; border-radius: 2px; display: inline-block; }
 .sw.ravine { background: var(--ravine); border: 1px solid var(--line); }
 .sw.water { height: 0; border-top: 2px solid var(--water); border-radius: 0; }
 .sw.street { height: 0; border-top: 2px solid var(--express); border-radius: 0; }
+.sw.fence { height: 5px; background: var(--fence); border-radius: 3px; }
 .sizes svg { display: block; }
 .sizes text { font: 11px var(--body); fill: var(--ink-2); }
 .sizes circle { fill: none; stroke: var(--ink-2); }
@@ -152,6 +158,8 @@ canvas.dragging { cursor: grabbing; }
 table { border-collapse: collapse; width: 100%; font-size: 0.9375rem; }
 th, td { text-align: left; padding: 8px 12px; border-bottom: 1px solid var(--line); white-space: nowrap; }
 th { font-weight: 500; color: var(--ink-2); font-size: 0.8125rem; }
+td.wrap { white-space: normal; min-width: 9.5em; }
+th.group { text-align: center; border-bottom: 0; padding-bottom: 0; }
 td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
 tbody tr:last-child td { border-bottom: 0; }
 tbody tr.onmap { cursor: pointer; }
@@ -185,9 +193,14 @@ footer p { max-width: 80ch; }
         <button type="button" id="min-15" data-min="15" aria-pressed="true">15 or more</button>
         <button type="button" id="min-30" data-min="30" aria-pressed="false">30 or more</button>
       </fieldset>
+      <fieldset id="also" hidden>
+        <legend>Also show</legend>
+        <button type="button" id="also-odd" data-layer="odd" aria-pressed="true">odd places</button>
+        <button type="button" id="also-fence" data-layer="fence" aria-pressed="true">fence stretches</button>
+      </fieldset>
     </div>
     <div class="map" id="mapbox">
-      <canvas id="map" tabindex="0" role="img" aria-label="Map of Toronto with a circle at each intersection where dead wildlife was reported. The table below lists the busiest places."></canvas>
+      <canvas id="map" tabindex="0" role="img" aria-label="Map of Toronto with a circle at each intersection where dead wildlife was reported. The tables below list the places with far more than expected, the stretches where a fence could run, and the busiest places."></canvas>
       <div class="status" id="status">Loading the map…</div>
       <div class="zoom">
         <button type="button" id="zoom-in" aria-label="Zoom in">+</button>
@@ -201,11 +214,40 @@ footer p { max-width: 80ch; }
       <span><i class="dot trail"></i>no street reaches it (trails, park paths)</span>
       <span><i class="dot ring"></i>one of several places with that name</span>
       <span class="sizes" id="sizes"></span>
+      <span class="odd"><i class="dia"></i>far more than expected there</span>
+      <span class="fence"><i class="sw fence"></i>no side street: a fence could run here</span>
       <span><i class="sw ravine"></i>ravine protection area</span>
       <span><i class="sw water"></i>river, creek, shoreline</span>
       <span><i class="sw street"></i>expressway, main road</span>
     </div>
-    <p class="hint">Drag to move. Zoom with the buttons, a pinch, a double click, or Ctrl and the scroll wheel. Point at a circle for its numbers.</p>
+    <p class="hint">Drag to move. Zoom with the buttons, a pinch, a double click, or Ctrl and the scroll wheel. Point at a circle or a line for its numbers.</p>
+  </section>
+
+  <section class="odd" aria-labelledby="h-odd">
+    <h2 id="h-odd">Places with far more than expected</h2>
+    <p>“Expected” already takes in the size and length of the road, the traffic, a ravine nearby and how much people call there. So something else may be going on: a gap in a hedge, a drain, food left out. Nobody knows yet, and it could also be one person who reports every animal.</p>
+    <p class="hint">These are the most surprising places, not the worst. It isn't chance: corners chosen this way from half of the years had 2.5 times what is expected in the other half. Select a row to find the place on the map.</p>
+    <div class="tablewrap">
+      <table>
+        <thead>
+          <tr><th rowspan="2" class="num">No.</th><th rowspan="2">Intersection</th><th colspan="2" class="group">Since 2013</th><th colspan="2" class="group">Since 2022</th><th rowspan="2" class="num">To a ravine area</th></tr>
+          <tr><th class="num">Events</th><th class="num">Expected</th><th class="num">Events</th><th class="num">Expected</th></tr>
+        </thead>
+        <tbody id="oddrows"></tbody>
+      </table>
+    </div>
+  </section>
+
+  <section class="fence" aria-labelledby="h-fence">
+    <h2 id="h-fence">Where a fence could run</h2>
+    <p>An intersection can't be fenced, because the side street is a gap. These are the busiest stretches of main road that go 250 m or more without a side street and have a ravine area within 100 m along at least half of that.</p>
+    <p class="hint">They are ranked by events per kilometre. This doesn't say that a fence is planned, that one would fit there, or what it would save. Part of each stretch's events come from the corners at its ends, so some are the same animals as in the table above.</p>
+    <div class="tablewrap">
+      <table>
+        <thead><tr><th class="num">No.</th><th>Street</th><th>Between</th><th class="num">Length</th><th class="num">Events a year</th><th>Addresses along it</th><th>Way under the road</th></tr></thead>
+        <tbody id="fencerows"></tbody>
+      </table>
+    </div>
   </section>
 
   <section aria-labelledby="h-table">
@@ -246,8 +288,10 @@ const canvas = document.getElementById("map");
 const ctx = canvas.getContext("2d");
 const tip = document.getElementById("tip");
 const mapbox = document.getElementById("mapbox");
-let base = null, places = [], summary = null, origin = [-79.64, 43.58];
-let shown = [];          // marks currently drawn: {p, x, y, r, ring, i, kind}
+let base = null, places = [], stretches = [], summary = null, origin = [-79.64, 43.58];
+let shown = [];          // circles currently drawn: {p, x, y, r, ring, i, kind}
+let runs = [];           // stretches currently drawn: {p, x, y, r, h, i, pts}, pts being the line's parts on the screen
+const layer = {odd: true, fence: true};
 let boostShown = 0;      // the zoom boost the size legend was last drawn for
 let minEvents = 15;
 let view = null, fit = null;   // {cx, cy, s}: centre in grid units, s = pixels per north unit
@@ -260,6 +304,7 @@ const sx = x => (x - view.cx) * KX * view.s + W / 2;
 const sy = y => H / 2 - (y - view.cy) * view.s;
 const css = name => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
 const fmt = n => n.toLocaleString("en-CA");
+const whole = n => fmt(Math.round(n));
 const kindOf = p => p.kind === "offroad" ? "trail" : "road";
 
 function el(tag, cls, text) {
@@ -341,7 +386,7 @@ function draw() {
   const b = boost();
   if (b !== boostShown) { boostShown = b; sizeKey(b); }
   for (const p of places) {
-    if (p.events < minEvents) break;            // places are sorted busiest first
+    if (p.events < minEvents && !(layer.odd && p.odd)) continue;
     const r = radius(p.events, b);
     if (p.match === "several") {
       p.candidates.forEach((c, i) => shown.push({p, x: sx(gx(c[1])), y: sy(gy(c[0])), r, ring: true, i, kind: c[2] ? "road" : "trail"}));
@@ -360,24 +405,53 @@ function draw() {
       ctx.lineWidth = m.r > 4 ? 1.5 : 0.8; ctx.strokeStyle = surface; ctx.stroke();
     }
   }
+  runs = layer.fence ? stretches.map(onScreen) : [];
   const lit = hover || pinned;
-  if (lit) for (const m of shown) if (m.p === lit.p) {
+  if (lit && lit.pts) for (const m of runs) if (m.p === lit.p) strokeParts(m.pts, css("--ink"), 11);
+  for (const m of runs) strokeParts(m.pts, surface, 8);
+  for (const m of runs) strokeParts(m.pts, css("--fence"), 4.5);
+  if (layer.odd) for (const m of shown) if (m.p.odd) diamond(m.x, m.y, surface);
+  if (lit && !lit.pts) for (const m of shown) if (m.p === lit.p) {
     ctx.beginPath(); ctx.arc(m.x, m.y, m.r + 3, 0, 6.2832);
     ctx.lineWidth = 2; ctx.strokeStyle = css("--ink"); ctx.stroke();
   }
   labels(surface);
 }
 
-// Name a few of the busiest places in view, skipping any that would overlap.
+function onScreen(p) {
+  const pts = p.line.map(l => { const out = []; for (let i = 0; i < l.length; i += 2) out.push([sx(l[i]), sy(l[i + 1])]); return out; });
+  const xs = pts.flat().map(q => q[0]), ys = pts.flat().map(q => q[1]);
+  const left = Math.min(...xs), right = Math.max(...xs), top = Math.min(...ys), bottom = Math.max(...ys);
+  // r and h: half its width and height, so that the tooltip stands beside the whole line, not on it
+  return {p, pts, x: (left + right) / 2, y: (top + bottom) / 2, r: (right - left) / 2 + 4, h: (bottom - top) / 2 + 4, i: 0};
+}
+
+function strokeParts(parts, color, width) {
+  ctx.beginPath();
+  for (const l of parts) l.forEach(([x, y], i) => i ? ctx.lineTo(x, y) : ctx.moveTo(x, y));
+  ctx.strokeStyle = color; ctx.lineWidth = width; ctx.lineJoin = "round"; ctx.lineCap = "round";
+  ctx.stroke();
+}
+
+function diamond(x, y, surface) {
+  const d = 6.5;
+  ctx.beginPath(); ctx.moveTo(x, y - d); ctx.lineTo(x + d, y); ctx.lineTo(x, y + d); ctx.lineTo(x - d, y); ctx.closePath();
+  ctx.lineWidth = 4; ctx.lineJoin = "miter"; ctx.strokeStyle = surface; ctx.stroke();
+  ctx.fillStyle = css("--ink"); ctx.fill();
+}
+
+// Name a few places in view, the odd ones first, then the busiest, skipping any that would overlap.
 function labels(surface) {
   ctx.font = "500 12px " + css("--body");
   ctx.textBaseline = "middle";
   const taken = [];
   let done = 0;
-  for (const m of shown) {
-    if (done >= 7 || m.p.events < 15) break;
+  const odd = m => layer.odd && m.p.odd;
+  const first = shown.filter(odd).sort((a, b) => a.p.odd.rank - b.p.odd.rank);
+  for (const m of [...first, ...shown.filter(m => !odd(m))]) {
+    if (done >= 9 || m.p.events < 15 && !odd(m)) break;
     if (m.ring || m.x < 0 || m.y < 12 || m.x > W || m.y > H - 12) continue;
-    const text = m.p.name, w = ctx.measureText(text).width;
+    const text = odd(m) ? m.p.odd.name : m.p.name, w = ctx.measureText(text).width;
     let x = m.x + m.r + 5;
     if (x + w > W - 50) x = m.x - m.r - 5 - w;
     if (x < 4) continue;
@@ -391,17 +465,38 @@ function labels(surface) {
 
 // The mark under the pointer. Small circles are drawn on top of big ones, so among
 // the circles the pointer is inside, the smallest wins; outside all of them, the
-// one whose edge is closest, if it is within 12px.
+// one whose edge is closest, if it is within 12px. A stretch is drawn over the
+// circles, so on its line it wins, and a diamond, drawn over both, wins on itself.
 function nearest(px, py) {
   let best = null, bestScore = Infinity;
+  const away = m => Math.min(...m.pts.map(l => toLine(l, px, py)));
+  const closest = (marks, d) => marks.reduce((a, b) => a && d(a) <= d(b) ? a : b, null);
+  const dia = closest(layer.odd ? shown.filter(m => m.p.odd) : [], m => Math.hypot(m.x - px, m.y - py));
+  if (dia && Math.hypot(dia.x - px, dia.y - py) < 9) return dia;
+  const run = closest(runs, away);
+  if (run && away(run) < 4) return run;
   for (const m of shown) {
     const d = Math.hypot(m.x - px, m.y - py) - m.r;
     if (d >= 12) continue;
     const score = d <= 0 ? m.r - 1e6 : d;
     if (score < bestScore) { bestScore = score; best = m; }
   }
+  return run && bestScore > 0 && away(run) < Math.min(12, bestScore + 3) ? run : best;
+}
+
+function toLine(l, px, py) {
+  let best = Infinity;
+  for (let i = 1; i < l.length; i++) {
+    const [ax, ay] = l[i - 1], dx = l[i][0] - ax, dy = l[i][1] - ay, len = dx * dx + dy * dy;
+    const t = len ? Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / len)) : 0;
+    best = Math.min(best, Math.hypot(px - ax - t * dx, py - ay - t * dy));
+  }
   return best;
 }
+
+const between = p => p.from + " and " + p.to;
+const addresses = p => p.address_share === 0 ? "none" : p.address_share === 1 ? "all along" : "along " + Math.round(p.address_share * 100) + "%";
+const under = p => p.passage.replace(/^(\w+): .* over /, "$1 over ");
 
 function bars(years, cls) {
   const box = el("div", cls);
@@ -413,8 +508,19 @@ function bars(years, cls) {
 function showTip(m) {
   const p = m.p;
   tip.textContent = "";
+  if (m.pts) {
+    tip.appendChild(el("div", "value", p.per_year.toFixed(1) + " events a year"));
+    tip.appendChild(el("div", "name", p.street + ", between " + between(p)));
+    tip.appendChild(el("div", "note", "A fence could run here: " + fmt(p.length_m) + " m without a side street. Addresses along it: " + addresses(p) + "." +
+      (p.passage ? " There is a " + under(p) + "." : "")));
+    placeTip(m);
+    return;
+  }
   tip.appendChild(el("div", "value", fmt(p.events) + (p.events === 1 ? " event" : " events")));
-  tip.appendChild(el("div", "name", p.name));
+  const odd = layer.odd && p.odd;
+  tip.appendChild(el("div", "name", odd ? odd.name : p.name));
+  if (odd) tip.appendChild(el("div", "", "Far more than expected: " + whole(odd.events) + " instead of " + whole(odd.expected) + " since 2013, and " +
+    whole(odd.recent) + " instead of " + whole(odd.recent_expected) + " since 2022."));
   tip.appendChild(el("div", "name", fmt(p.reports) + (p.reports === 1 ? " report, " : " reports, ") +
     summary.first_year + " to " + summary.last_year + (p.kind === "offroad" ? ". No street reaches it: trails or park paths." : "")));
   tip.appendChild(bars(p.years, "bars"));
@@ -425,10 +531,19 @@ function showTip(m) {
   tip.appendChild(axis);
   if (m.ring) tip.appendChild(el("div", "note", "These two streets meet in " + p.candidates.length +
     " places, up to " + fmt(p.spread_m) + " m apart. The reports don't say which, so each is ringed."));
+  placeTip(m);
+}
+
+function placeTip(m) {
   tip.hidden = false;
   const tw = tip.offsetWidth, th = tip.offsetHeight;
   let x = m.x + m.r + 12, y = m.y - th / 2;
   if (x + tw > W - 6) x = m.x - m.r - 12 - tw;
+  if (x < 6) {                                   // no room on either side, as on a phone: below it, or above
+    const half = (m.h || m.r) + 12;
+    x = m.x - tw / 2;
+    y = m.y + half + th > H - 6 && m.y - half - th >= 6 ? m.y - half - th : m.y + half;
+  }
   x = Math.max(6, Math.min(W - tw - 6, x));
   y = Math.max(6, Math.min(H - th - 6, y));
   tip.style.left = x + "px"; tip.style.top = y + "px";
@@ -447,16 +562,23 @@ function zoomAt(px, py, factor) {
 }
 
 function repin() {
-  const m = shown.find(k => k.p === pinned.p && k.i === pinned.i);
+  const m = [...shown, ...runs].find(k => k.p === pinned.p && k.i === pinned.i);
   if (m && m.x > 0 && m.y > 0 && m.x < W && m.y < H) { pinned = m; showTip(m); } else { tip.hidden = true; }
 }
 
 function goTo(p) {
-  const at = p.match === "several" ? p.candidates[0] : [p.lat, p.lon];
-  view = {cx: gx(at[1]), cy: gy(at[0]), s: Math.max(view.s, fit.s * 5)};
-  if (p.events < minEvents) setMin(1);
+  if (p.line) {
+    const all = p.line.flat(), xs = all.filter((_, i) => i % 2 === 0), ys = all.filter((_, i) => i % 2);
+    const x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(...ys), y1 = Math.max(...ys);
+    const most = 0.6 * Math.min(W / (KX * (x1 - x0 || 1)), H / (y1 - y0 || 1));      // the whole stretch stays in view
+    view = {cx: (x0 + x1) / 2, cy: (y0 + y1) / 2, s: Math.min(most, Math.max(view.s, fit.s * 10))};
+  } else {
+    const at = p.match === "several" ? p.candidates[0] : [p.lat, p.lon];
+    view = {cx: gx(at[1]), cy: gy(at[0]), s: Math.max(view.s, fit.s * 5)};
+    if (p.events < minEvents && !(layer.odd && p.odd)) setMin(1);
+  }
   draw();
-  pinned = shown.find(k => k.p === p) || null;
+  pinned = [...shown, ...runs].find(k => k.p === p) || null;
   if (pinned) showTip(pinned);
   draw();
   mapbox.scrollIntoView({block: "nearest", behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth"});
@@ -465,6 +587,13 @@ function goTo(p) {
 function setMin(n) {
   minEvents = n;
   for (const b of document.querySelectorAll("#min button")) b.setAttribute("aria-pressed", String(+b.dataset.min === n));
+  hover = pinned = null; tip.hidden = true;
+  draw();
+}
+
+function show(name, on) {
+  layer[name] = on;
+  document.getElementById("also-" + name).setAttribute("aria-pressed", String(on));
   hover = pinned = null; tip.hidden = true;
   draw();
 }
@@ -542,6 +671,38 @@ document.getElementById("zoom-in").addEventListener("click", () => view && zoomA
 document.getElementById("zoom-out").addEventListener("click", () => view && zoomAt(W / 2, H / 2, 1 / 1.6));
 document.getElementById("zoom-reset").addEventListener("click", () => { if (fit) { view = {...fit}; pinned = null; tip.hidden = true; draw(); } });
 document.getElementById("min").addEventListener("click", e => { const b = e.target.closest("button"); if (b) setMin(+b.dataset.min); });
+document.getElementById("also").addEventListener("click", e => { const b = e.target.closest("button"); if (b) show(b.dataset.layer, !layer[b.dataset.layer]); });
+
+// A row that finds its place on the map, by click or by keyboard, and switches its layer on.
+function linked(tr, p, name) {
+  const go = () => { if (name && !layer[name]) show(name, true); goTo(p); };
+  tr.className = "onmap"; tr.tabIndex = 0;
+  tr.addEventListener("click", go);
+  tr.addEventListener("keydown", e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); go(); } });
+}
+
+function layerTables() {
+  const odd = places.filter(p => p.odd).sort((a, b) => a.odd.rank - b.odd.rank);
+  const fill = (name, id, rows, cells) => {
+    const body = document.getElementById(id);
+    body.textContent = "";
+    for (const p of rows) {
+      const tr = el("tr");
+      for (const [text, cls] of cells(p)) tr.appendChild(el("td", cls || "", text));
+      linked(tr, p, name);
+      body.appendChild(tr);
+    }
+  };
+  fill("odd", "oddrows", odd, p => [[p.odd.rank, "num"], [p.odd.name, "wrap"], [whole(p.odd.events), "num"], [whole(p.odd.expected), "num"], [whole(p.odd.recent), "num"],
+    [whole(p.odd.recent_expected), "num"], [p.odd.ravine_m >= 500 ? "500 m or more" : whole(p.odd.ravine_m) + " m", "num"]]);
+  fill("fence", "fencerows", stretches, p => [[p.rank, "num"], [p.street], [between(p), "wrap"], [fmt(p.length_m) + " m", "num"], [p.per_year.toFixed(1), "num"], [addresses(p)], [under(p) || "none known", "wrap"]]);
+  layer.odd = odd.length > 0; layer.fence = stretches.length > 0;      // without their files the page is the map it was before
+  for (const e of document.querySelectorAll(".odd")) e.hidden = !layer.odd;
+  for (const e of document.querySelectorAll(".fence:not(.sw)")) e.hidden = !layer.fence;
+  document.getElementById("also-odd").hidden = !layer.odd;
+  document.getElementById("also-fence").hidden = !layer.fence;
+  document.getElementById("also").hidden = !layer.odd && !layer.fence;
+}
 
 function table() {
   const body = document.getElementById("rows");
@@ -563,9 +724,7 @@ function table() {
     tr.appendChild(spark);
     tr.appendChild(el("td", "", state[p.match] + (p.kind === "offroad" ? ", no street" : "")));
     if (p.match !== "none") {
-      tr.className = "onmap"; tr.tabIndex = 0;
-      tr.addEventListener("click", () => goTo(p));
-      tr.addEventListener("keydown", e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); goTo(p); } });
+      linked(tr, p);
     }
     body.appendChild(tr);
   }
@@ -619,10 +778,10 @@ function words() {
 async function load() {
   try {
     const get = async f => { const r = await fetch(f); if (!r.ok) throw new Error(f + ": " + r.status); return r.json(); };
-    [base, places, summary] = await Promise.all([get("basemap.json"), get("hotspots.json"), get("summary.json")]);
+    [base, places, stretches, summary] = await Promise.all(["basemap.json", "hotspots.json", "stretches.json", "summary.json"].map(get));
     origin = base.origin || origin;
     document.getElementById("status").hidden = true;
-    words(); table();
+    words(); table(); layerTables();
     resize();
   } catch (err) {
     document.getElementById("status").textContent = "The map data didn't load (" + err.message + "). Reload the page to try again.";
