@@ -32,11 +32,12 @@ place without reports hasn't been shown to be safe.
   among the busiest of the other. Chance would give about 1.
 - **The size of the road matters most.** Intersections on major arterials are 20% of
   all street intersections and have 56% of the events.
-- **A ravine nearby adds to it, or so it looks.** Within the same road class, intersections within
+- **A ravine nearby adds to it.** Within the same road class, intersections within
   100 m of a ravine area have about 1.5 times the events of those further away, and
-  1.7 times on major arterials. With traffic and who calls held equal as well, much less seems to be
-  left; that still has to be checked (FINDINGS.md, 2026-12-23). On local streets a ravine nearby goes with slightly
-  fewer. (Until 2026-12-18 this said 1.25: we had counted places as intersections
+  1.7 times on major arterials. That holds between corners where people call equally often about other
+  things. About a fifth of it is that corners near a ravine speak for a longer piece of road: with that and the
+  traffic held equal as well, 1.4 times are left. On local streets a ravine nearby goes with slightly fewer,
+  if with any difference at all. (Until 2026-12-18 this said 1.25: we had counted places as intersections
   that aren't. FINDINGS.md has the correction.)
 - **Events follow the number of cars.** With speed held equal, the busier half of
   intersections has about 1.5 times the events. Streets that are faster but equally

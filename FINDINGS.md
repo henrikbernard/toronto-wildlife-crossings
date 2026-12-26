@@ -1153,6 +1153,9 @@ knows; in the invented ones it was our choice. The limits of 50 and 65 in the pl
 
 ## 2026-12-23: what makes a place bad? The answer
 
+> **Corrected on 2026-12-26.** The doubt below about the ravines was unfounded: with other requests held equal the 1.5 stands. We had
+> read one of six columns as if it were the whole ravine. See the last section of that date.
+
 Run once the method was public (commit 344553e), first for the twenty wards, then, with nothing changed,
 for the five put away.
 
@@ -1528,3 +1531,57 @@ that roughness in them.
 Both reviewers found that a draw with events only near ravines was thrown away instead of counted as infinite, as the other tools do. There is none in
 data like ours, and it is fixed. One of them noticed that the numbers would have changed with every new month in the City's file. The plan
 says November 2026, and now the tool does too.
+
+## 2026-12-26: do the ravines still matter where people call equally often? The answer
+
+Run once the method was public (commit b01cd53).
+
+**It stands.** Of two equally busy corners on the same kind of road, the one near a ravine has on average one and a half times the events.
+
+| Held equal | Times the events near a ravine | 95% interval | Verdict |
+|---|---|---|---|
+| road class, as before | 1.51 | 1.38 to 1.65 | |
+| **road class and other requests** | **1.50** | **1.35 to 1.68** | **it stands** |
+| a: requests and vehicles a day | 1.51 | 1.35 to 1.67 | it stands |
+| b: requests and length of road | 1.39 | 1.28 to 1.50 | it stands |
+| c: only requests a valley can't cause | 1.51 | 1.38 to 1.66 | it stands |
+| d: requests, vehicles and length | 1.41 | 1.31 to 1.53 | it stands |
+
+(1.51 and not 1.52, because expressways and lanes are no longer in it. The requests alone gave 1.50 or 1.51 at the places of *a*, *b* and *d* too.)
+
+- **We expected less, and were wrong.** How busy a corner is matters a lot for its reports, but corners near ravines aren't busier than others.
+  So it can't be what makes the difference.
+- **About a fifth of it is the road.** Corners near a ravine speak for a longer piece of it. With that held equal, 1.4 is left. We hadn't
+  thought of this before the plan, and the verdict alone would have missed it.
+- **The closer, the more.** With requests held equal, against 500 m or more: 1.92 inside a ravine area, 1.81 within 50 m, 1.42 at 50 to 100 m, 1.33 at
+  100 to 250 m, 1.20 at 250 to 500 m.
+
+| Road class | as before | other requests held equal |
+|---|---|---|
+| Major arterial | 1.72 (1.50 to 1.97) | 1.68 (1.45 to 1.96) |
+| Minor arterial | 1.53 (1.28 to 1.87) | 1.55 (1.29 to 1.90) |
+| Collector | 1.34 (1.12 to 1.58) | 1.26 (1.09 to 1.42) |
+| Local | 0.84 (0.72 to 0.97) | 0.90 (0.81 to 1.00) |
+
+The bigger the road, the more a ravine beside it matters. On local streets it doesn't, or there are slightly fewer.
+
+**Then why did the model say 1.09?** Looked at after the answer was known. The model has six columns that all describe a ravine: whether there is one within
+100 m, how close it is, woods, green land, water, bridges. The 1.09 was the first of them alone. All six together make 1.35 between near and
+far, and the whole model expects 1.57 where there were 1.58 (twenty wards, 2013 to 2020). So the model never disagreed. We had read one column
+as if it were the ravine. We had also blamed the brake, wrongly: with a hundredth of it the first column says 1.08.
+
+And that taking away the whole group "shelter" cost the model only 0.2 points isn't a contradiction. The column for the ravine within 100 m stayed in the
+model, in the group "road". Also, a fifth of the places having half as many again is a lot for the animals there, and little for a score that is mostly about
+the difference between big roads and small ones.
+
+**What follows.** The shortlist and the stretches for a fence looked beside ravines, and that was a good place to look.
+
+**What it doesn't show**
+- Whether people near ravines call more about *animals* than others who call equally often about pot holes. No number here can tell. If they did,
+  one would expect more events on local streets near ravines as well, and there aren't.
+- Why there are more: more animals living there, more of them crossing, or fewer other ways across the valley.
+- As everywhere here: reports, not deaths.
+
+The number was computed a second time in a different way, with other code and other groups of like corners, and came out at 1.51.
+
+**Next:** the odd places, those with far more or far fewer events than one would expect.
