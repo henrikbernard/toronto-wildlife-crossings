@@ -1427,3 +1427,66 @@ was exactly right:
   part B, hasn't been asked. The five wards for a fair answer are used up.
 
 As the plan says, all three get published in January, the third as well.
+
+## 2026-12-26: do the ravines still matter where people call equally often? (the plan)
+
+Written before anything in it has been computed.
+
+**The question.** On 2026-12-18 we found that intersections within 100 m of a ravine area have 1.52 times the events of
+others of the same road class. On 2026-12-23 it turned out that the number of *other* 311 requests at a corner says more
+about reported animals than anything else we have. That number wasn't held equal in the ravine comparison. If corners near
+ravines are simply busier, the 1.52 is partly or wholly about that.
+
+**What we know already.** In the model of 2026-12-23 a ravine within 100 m went with only 1.09 times the events, but that number
+is pulled towards none and spread over several columns. So we expect less than 1.52. The places and the years are the ones the
+1.52 came from, and they have been looked at many times. This is a correction of an old number, not a fresh test, and there can't be a
+fresh one: 2027 will have new events, but at the same corners. For this plan we have only looked at what the
+other requests are about, in the whole city.
+
+**The comparison.** The same as before, with one more thing held equal:
+- The 19,337 intersections of the later work, events from 2013 to November 2026, near = within 100 m of a ravine area.
+- The intersections of each road class are cut into ten bands by their number of other requests (2013 to 2020). Equal numbers stay together.
+- Inside each band, near is compared with far. The bands are put together as before: the events seen near ravines, over those there would be
+  if each place had the average of the far places in its own band.
+- The 95% interval comes from drawing whole wards again, 2,000 times. The old one drew single intersections, as if
+  neighbours had nothing to do with each other, and was probably too narrow. The 1.52 gets a new one as well.
+
+**The verdict.** Half of the old effect is 1.23 (1.23 times 1.23 is 1.52).
+
+| Times the events near a ravine, equally busy | Verdict |
+|---|---|
+| interval above 1, and 1.23 or more | it stands, with the new number |
+| interval above 1, but less than 1.23 | there is something, but most of it was how busy the corners are |
+| interval includes 1 and ends below 1.23 | it was how busy the corners are |
+| interval includes 1 and reaches 1.23 | we can't tell |
+| interval below 1 | the other way round: fewer near ravines |
+
+**What else could be behind it.** Each of these gets a number and an interval too:
+
+| | What is held equal | Why |
+|---|---|---|
+| a | requests and vehicles a day (three bands in each of the ten), where cars were counted | few roads cross a valley, so those that do carry more cars |
+| b | requests and the length of road a corner speaks for (three bands in each of the ten) | near a valley the corners are further apart. If people name the nearest one, it collects the animals of a longer piece of road |
+| c | only requests a valley can't cause: signals, signs, markings, pot holes, snow and ice, none of them on bridges or expressways | fallen trees, dumping and flooding may come *from* the ravine. Holding those equal would take out part of what we are looking for |
+| d | requests, vehicles and length together (five, three and three bands) | all at once, but in small groups |
+
+The length is that of the corner's main street, the streets of its own road class, as far as they are nearer to it than to any other
+of the intersections, measured along the street. For *a* and *d* the comparison with requests alone is made again at the same
+places, so that a change of places isn't taken for an effect of cars.
+
+"It stands" goes into the README without an addition only if *a* to *d* all get the same verdict by the table. Otherwise the README says
+which of them changes it.
+
+Also shown, without a verdict: each road class by itself (the 1.7 on major arterials and the 0.84 on local streets need new
+numbers as well), and the steps of distance, each against 500 m or more.
+
+**First on invented cities.** The method is tried where the truth is known: real corners and real ravines, made-up
+requests and events, with a ravine effect of 1, 1.23 and 1.52. The requests are made up as well because a count
+of them is only a rough measure of how busy a corner is, and what it misses could be mistaken for the ravine. If the method
+sees more than 1.05 on average where the truth is 1, it gets improved before it is used on the real events, and that will be written here.
+
+**What hangs on it.** The shortlist and the stretches for a fence only looked at roads close to a ravine. The places on them have the
+events they have, whatever comes out. But if a ravine makes no difference to equally busy corners, there are places just as bad elsewhere that
+those lists never looked at.
+
+**What it can't say.** Whether ravines matter to the animals. They live there, whoever calls. And as everywhere here: reports, not deaths.
