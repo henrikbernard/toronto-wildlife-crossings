@@ -1297,3 +1297,70 @@ with the scoring. It did find three small flaws, now fixed:
 
 Everything was computed again afterwards: the measurements are the same to the last digit, and so is every number
 for the twenty wards.
+
+## 2026-12-26: three forecasts for 2027, and one of them knows the trees (the plan)
+
+Written before any of the three has been computed, for 2027 or for an earlier year. Part A of the plan of 2026-12-23
+promised one forecast, and the answer to part B asked for a second. This adds a third and settles the details.
+
+**What is forecast.** For each of the 19,337 intersections, how many events 2027 will have compared with the
+others. An event is what it was before: reports of dead wildlife, those less than three days apart counted once. How many
+there will be in the whole city isn't part of it. That depends on sickness, on the weather and on how the City files
+its requests.
+
+**The three.** Each starts from a place's own events from 2013 to 2026 and pulls them towards what one would expect
+there, the more so the less the past can be told from chance. They differ only in what they expect:
+
+| | The past is pulled towards |
+|---|---|
+| 1. plain | the average of its road class |
+| 2. surroundings | what the model of 2026-12-23 expects there, going by what lies around the place |
+| 3. trees | the same model, told about single trees as well |
+
+The model stays as it is: the regression, all five groups, the brake that won (1000). For each ward it learns from
+the other twenty-four, without the places within 300 m of it, so that no place's own past gets in twice.
+How strongly to pull is worked out for each road class, in the same way for all three.
+
+**Why trees.** The owner's suggestion, and it fills a gap: until now the model knew woods, but no tree in a street or a
+yard. The City has two files. One lists the 663,411 trees it looks after, with kind and trunk. The other has the
+position and height of 1.25 million trees picked out from the air, about 59% of them without a public owner, so yards
+are probably in it. Four numbers, each within 250 m of the intersection and each by its logarithm:
+
+| | What is counted | Why |
+|---|---|---|
+| trees | trees seen from the air | cover, and a way up |
+| tall trees | those of 20 m or more | old trees, public or private |
+| thick trees | City trees with a trunk of 60 cm or more | hollows to sleep in. In a US study raccoons' den trees averaged 78 cm, all trees 50 |
+| food trees | City oaks, beeches, hickories, walnuts, butternuts, cherries, plums, peaches, apples, mulberries and serviceberries | the US Forest Service's review of the raccoon names nearly all of them, and "berries of all kinds" |
+
+Trunks over 250 cm (63 of them, one of a kilometre) are typing errors and count as not known. What we know about the
+files already: the one from the air is dated 2021 and surely lacks many trees, and some City trees are entered
+at an address or all at one point (up to 455). Trees and events have not been compared yet.
+
+We don't expect much from them. Woods and parks added next to nothing, and there is little room left above
+what a place's past says.
+
+**The rule, for when 2027 is over.** Scored by the explainable part, as before, on all twenty-five wards:
+- The plain forecast has to beat the bare average of each place's past.
+- The second is better than the first, and the third better than the second, if it gets at least 1 point more
+  with a 95% interval above 0 (wards drawn again at random). Worse is judged the same way. Anything between
+  is "one year can't tell", and that isn't "no difference".
+- Beside it, without a verdict: how many of the year's events fall on the 100 places each one ranks highest.
+- If months are missing from the City's file, the others are scored. With fewer than 1,000 events there is no verdict.
+
+**Can one year tell at all?** To be worked out before the forecasts are published, and published with them, whatever it says:
+in made-up years in which one forecast is exactly right, how often does the rule notice, and how often does it see a
+difference that isn't there? The rule doesn't change afterwards.
+
+**A look back, as a hint only.** The same three, made for 2023, 2024, 2025 and 2026 from the years before each. These
+years have been looked at many times, and the strength of the model's brake was chosen on some of them, so this
+proves nothing. All three forecasts for 2027 get published even if the look back speaks against one.
+
+**When.** The City renews its file about once a month, so December 2026 should be in it in early January, and the first
+reports from 2027 about a month later. The forecasts are published in between, with a number for every
+intersection, before the end of January. If December is still missing on January 25, they are made without it.
+
+**What they can't say.** Why a place is bad, or what would help there. And as everywhere here: reports, not deaths.
+
+Sources: raccoon, [Fire Effects Information System, US Forest Service](https://research.fs.usda.gov/feis/species-reviews/prlo);
+den trees, [Smith and Endres 2012](https://research.fs.usda.gov/treesearch/41965) (we have read only a summary of it).
