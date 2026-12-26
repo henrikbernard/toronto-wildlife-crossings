@@ -450,10 +450,11 @@ def area(polygons):
     return sum(ring(p[0]) - sum(ring(h) for h in p[1:]) for p in polygons) / 1e6
 
 
-def other_requests(text, year, count):
+def other_requests(text, year, count, wanted=None):
     """Add to count, by pair of streets, one year's 311 requests that name an intersection and
     have nothing to do with animals: neither the kind of request nor the office that handles it.
-    What 311 handles itself is about the service, not about the place."""
+    What 311 handles itself is about the service, not about the place. wanted(kind, division) can
+    ask for some of them only (tools/recheck)."""
     rd = csv.reader(io.StringIO(text, newline=""))
     head = [h.strip() for h in next(rd, [])]
     if head != extract.HEADER:
@@ -462,7 +463,7 @@ def other_requests(text, year, count):
         if len(r) < len(extract.HEADER) or r[0][:4] != str(year) or any("\n" in x or "\r" in x for x in r):
             continue
         a, b = sorted((extract.squash(r[3]).upper(), extract.squash(r[4]).upper()))
-        if a and b and "311" not in [x.strip() for x in r[7:]] and not ANIMAL.search(" ".join(r[6:])):
+        if a and b and "311" not in [x.strip() for x in r[7:]] and not ANIMAL.search(" ".join(r[6:])) and (wanted is None or wanted(r[6], r[7])):
             count[(a, b)] += 1
 
 

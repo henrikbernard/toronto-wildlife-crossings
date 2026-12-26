@@ -1,0 +1,398 @@
+#!/usr/bin/env python3
+"""Do ravines still matter where people call equally often?
+
+Usage: python3 -I tools/recheck [--reveal] [--cities N] [--boot N] [data_dir]
+       (defaults: 100 invented cities of each kind, 2000 resamples, data)
+Reads  data/surroundings.csv (tools/surroundings), data/dead_animals.csv (tools/extract), data/places.csv
+       (tools/places), and from data/raw/ the yearly 311 files of 2013 to 2020, centreline.csv and intersections.csv
+Needs  numpy, as tools/explain does
+
+tools/ravines found 1.52 times the events at intersections within 100 m of a ravine area, compared with others of
+the same road class. How busy the corners are wasn't held equal. This does it again with that held equal, by the
+plan of 2026-12-26 in FINDINGS.md, written before anything was computed:
+
+  - the intersections of each road class are cut into ten bands by their number of other 311 requests (potholes,
+    signs, litter; nothing about animals),
+  - inside each band those near a ravine are compared with those further away, and the bands are put together as in
+    lib.pooled: the events seen near ravines, over those there would be at the rate of the far places in the same band,
+  - the 95% interval comes from drawing whole wards again.
+
+  (no option)  tries the method on invented cities where the truth is known. No answer
+  --reveal     the answer
+
+THE VERDICT. Half of the old effect is 1.23. Interval above 1 and at least 1.23: it stands. Above 1 but less than 1.23:
+there is something, but most of it was how busy the corners are. Interval includes 1 and ends below 1.23: it was
+how busy they are. Includes 1 and reaches 1.23: can't tell. Below 1: the other way round.
+
+WHAT ELSE could be behind it, each held equal as well:
+  a  vehicles a day, where counted
+  b  the length of road a corner speaks for: the streets of its own road class, as far as they are nearer to it, along
+     the street, than to any other of the intersections. Near a valley corners are further apart
+  c  instead of all other requests only those a valley can't cause: signals, signs, markings, pot holes, snow and ice
+  d  requests, vehicles and length together, in fewer bands
+
+THE INVENTED CITIES have the real corners, roads and ravines, but made-up requests and events. The requests are made up
+too because a count is only a rough measure of how busy a corner is, and what it misses could be mistaken for the ravine.
+How rough it is comes from comparing the even years with the odd ones.
+
+None of this says whether ravines matter to the animals, or what would happen if something were changed. Reports, not deaths.
+"""
+import collections, csv, datetime, heapq, importlib.machinery, importlib.util, json, math, os, re, sys, zipfile
+
+sys.dont_write_bytecode = True
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)        # -I leaves the script's folder off the path
+from lib import crossing_events, spread, wildlife_at_intersections  # noqa: E402
+
+
+def sibling(name):
+    loader = importlib.machinery.SourceFileLoader(name, os.path.join(HERE, name))
+    spec = importlib.util.spec_from_loader(name, loader)
+    mod = importlib.util.module_from_spec(spec)
+    loader.exec_module(mod)
+    return mod
+
+
+explain, traffic = sibling("explain"), sibling("traffic")       # explain says so if numpy is missing
+np, surroundings = explain.np, explain.surroundings
+ravines, places, extract = surroundings.ravines, surroundings.places, surroundings.extract
+
+ROADS = surroundings.ROADS
+FIRST, LAST = 2013, datetime.date(2026, 11, 30)      # the plan's; the City's file grows, and the answer shouldn't
+WARDS = 25
+NEAR = 100.0                             # metres
+BANDS = 10                               # of requests, in each road class
+CARS, LONG = 3, 6                        # bands of vehicles, or of length, inside each of those
+FEW = (5, 3, 6)                          # requests, vehicles, length: all at once
+HALF = 1.23                              # 1.23 times 1.23 is 1.52
+PLAIN = re.compile(r"signal|\bsigns?\b|\bpxo\b|crossover|marking|\bpot ?hole|\bsand|\bsalt|\bsnow|\bic[ey]\b|plough|winter", re.I)
+VALLEY = re.compile(r"bridge|expressway", re.I)
+EFFECTS = (1.0, 1.23, 1.52)              # of a ravine, in the invented cities
+
+City = collections.namedtuple("City", "ward hood kind metres near requests noise plain volume length events")
+
+
+def cells(kind, *holds):
+    """The group of like places each one belongs to, numbered from 0; -1 where something isn't known. holds: (what to
+    hold equal, how many bands), the later ones cut inside the bands of those before."""
+    out, n = np.full(len(kind), -1), 0
+    known = np.ones(len(kind), dtype=bool)
+    for values, _ in holds:
+        known &= ~np.isnan(values)
+    for k in range(len(ROADS)):
+        parts = [np.flatnonzero(known & (kind == k)).tolist()]
+        for values, many in holds:
+            parts = [b for p in parts for b in traffic.bands(p, lambda i: values[i], many)]
+        for p in parts:
+            if p:
+                out[p] = n
+                n += 1
+    return out
+
+
+def weights(boot, seed=20261226):
+    """[draw][ward]: how often each ward was drawn."""
+    drawn = np.random.default_rng(seed).integers(0, WARDS, (boot, WARDS))
+    return np.array([np.bincount(d, minlength=WARDS) for d in drawn], dtype=float)
+
+
+def compare(ward, events, first, second, cell, times=None):
+    """(ratio, low, high, what part of the first places' events had nothing to be compared with). The ratio is lib.pooled of
+    the first places against the second, in groups of like places. times: weights(), or None for no interval."""
+    n = cell.max() + 1
+    if n < 1:
+        return math.nan, math.nan, math.nan, math.nan
+
+    def per_ward(which, what):
+        return np.bincount(((ward - 1) * n + cell)[which], what[which], WARDS * n).reshape(WARDS, n)
+    one, use = np.ones(len(cell)), cell >= 0
+    sums = np.array([per_ward(use & group, what) for group in (first, second) for what in (one, events)])
+
+    def ratio(total):
+        places1, events1, places2, events2 = total
+        both = (places1 > 0) & (places2 > 0)
+        seen = np.where(both, events1, 0).sum(-1)
+        expected = np.where(both, places1 * events2 / np.where(both, places2, 1), 0).sum(-1)
+        return np.where(expected > 0, seen / np.where(expected > 0, expected, 1), np.where(seen > 0, np.inf, np.nan))
+    total = sums.sum(1)
+    alone = total[1][total[2] == 0].sum() / total[1].sum() if total[1].sum() > 0 else math.nan
+    with np.errstate(invalid="ignore"):          # between two infinite draws there is no middle: not a number, so "can't tell"
+        low, high = explain.middle(ratio(times @ sums)) if times is not None else (math.nan, math.nan)
+    return float(ratio(total)), float(low), float(high), float(alone)
+
+
+def verdict(ratio, low, high):
+    if not all(map(math.isfinite, (ratio, low, high))):
+        return "can't tell"
+    if low > 1:
+        return "it stands" if ratio >= HALF else "something, but mostly how busy the corners are"
+    if high < 1:
+        return "the other way round"
+    return "it was how busy the corners are" if high < HALF else "can't tell"
+
+
+def holdings(kind, requests, volume, length, plain=None):
+    """{comparison: (its groups of like places, the groups by requests alone at the same places)}"""
+    def also(*others):
+        same = np.where(np.any([np.isnan(v) for v in others], axis=0), np.nan, requests)
+        return cells(kind, (same, BANDS))
+    out = {"requests": (cells(kind, (requests, BANDS)), None),
+           "a": (cells(kind, (requests, BANDS), (volume, CARS)), also(volume)),
+           "b": (cells(kind, (requests, BANDS), (length, LONG)), also(length))}
+    if plain is not None:
+        out["c"] = (cells(kind, (plain, BANDS)), None)
+    out["d"] = (cells(kind, *zip((requests, volume, length), FEW)), also(volume, length))
+    return out
+
+
+# What is read from the City's files
+
+def no_valley(kind, division):
+    """Is this a request that a ravine can't be the cause of?"""
+    return division.strip() == "Transportation Services" and bool(PLAIN.search(kind)) and not VALLEY.search(kind)
+
+
+def metres_of(geometry):
+    g = json.loads(geometry)
+    if g["type"] not in ("LineString", "MultiLineString"):
+        raise ValueError(f"a {g['type']} where a street was expected")
+    lines = [[ravines.xy(p[1], p[0]) for p in line] for line in ([g["coordinates"]] if g["type"] == "LineString" else g["coordinates"])]
+    return sum(math.dist(a, b) for line in lines for a, b in zip(line, line[1:]))
+
+
+def main_streets(lines, class_of):
+    """{intersection id: metres of street of its own road class that are nearer to it, along streets of that class, than to
+    any other of the intersections in class_of}. lines: (from, to, road class, metres), each street once. Bends, trails and
+    bridges between two intersections don't end anything: they aren't in class_of."""
+    out = collections.defaultdict(float)
+    for road in ROADS:
+        mine = [(a, b, m) for a, b, kind, m in lines if kind == road and a and b]
+        joins = collections.defaultdict(list)
+        for a, b, m in mine:
+            joins[a].append((b, m))
+            joins[b].append((a, m))
+        best = {}                                        # {end of a street: (metres to the nearest intersection, which one)}
+        queue = [(0.0, node, node) for node in joins if node in class_of]
+        heapq.heapify(queue)
+        while queue:
+            far, whose, node = heapq.heappop(queue)
+            if node in best:
+                continue
+            best[node] = (far, whose)
+            for other, m in joins[node]:
+                if other not in best:
+                    heapq.heappush(queue, (far + m, whose, other))
+        for a, b, m in mine:
+            if a not in best:
+                continue                                 # joined to no intersection at all
+            (from_a, x), (from_b, y) = best[a], best[b]
+            part = min(max((from_b + m - from_a) / 2, 0.0), m)      # up to here it is nearer by way of a
+            for whose, metres in ((x, part), (y, m - part)):
+                if class_of[whose] == road:
+                    out[whose] += metres
+    return {ident: m for ident, m in out.items() if m > 0}
+
+
+def roughness(even, odd, kind):
+    """For each road class, how many times as much as chance the requests at a place differ between even and odd years."""
+    out = np.ones(len(ROADS))
+    for k in range(len(ROADS)):
+        a, b = even[kind == k], odd[kind == k]
+        if a.sum() > 0 and b.sum() > 0:
+            c = a.sum() / b.sum()
+            out[k] = max(1.0, ((a - c * b) ** 2).sum() / (a + c * c * b).sum())
+    return out
+
+
+def read(data):
+    raw = lambda name: os.path.join(data, "raw", name)
+    csv.field_size_limit(64 * 1024 * 1024)
+    rows = surroundings.table(os.path.join(data, "surroundings.csv"), ["id", "ward", "neighbourhood", "road_class", "ravine_m", "day_volume", "requests"])
+    if not rows or any(not r["ward"].isdigit() or not 1 <= int(r["ward"]) <= WARDS or not r["ravine_m"] for r in rows):
+        raise ValueError("surroundings.csv is empty, or has a place without a ward or a distance to a ravine")
+    where = {r["id"]: n for n, r in enumerate(rows)}
+    column = lambda got: np.array([got.get(i, math.nan) for i in where], dtype=float)
+    kind = np.array([ROADS.index(r["road_class"]) for r in rows])
+    hoods = {h: n for n, h in enumerate(sorted({r["neighbourhood"] for r in rows}))}
+    metres = np.array([float(r["ravine_m"]) for r in rows])
+    requests = np.array([float(r["requests"]) for r in rows])
+    if not (np.isfinite(metres).all() and np.isfinite(requests).all()):
+        raise ValueError("surroundings.csv has a distance or a number of requests that is no number")
+
+    centreline = surroundings.table(raw("centreline.csv"), ["CENTRELINE_ID", "FROM_INTERSECTION_ID", "TO_INTERSECTION_ID", "FEATURE_CODE_DESC", "geometry"])
+    streets = {r["CENTRELINE_ID"]: r for r in centreline if r["FEATURE_CODE_DESC"].lower() in ROADS}
+    length = column(main_streets([(r["FROM_INTERSECTION_ID"], r["TO_INTERSECTION_ID"], r["FEATURE_CODE_DESC"].lower(), metres_of(r["geometry"]))
+                                  for r in streets.values()], {r["id"]: r["road_class"] for r in rows}))
+
+    even, odd, plain = (collections.Counter() for _ in range(3))
+    for year in surroundings.YEARS:
+        text = extract.read_text(raw(f"sr{year}.zip"))
+        surroundings.other_requests(text, year, odd if year % 2 else even)
+        surroundings.other_requests(text, year, plain, no_valley)
+    idx = places.index(surroundings.table(raw("intersections.csv"), ["INTERSECTION_ID", "INTERSECTION_DESC", "geometry"]), places.touching(centreline))[0]
+    even, odd, plain = (np.nan_to_num(column(surroundings.spread_requests(c, idx, set(where))[0])) for c in (even, odd, plain))
+    if np.abs(even + odd - requests).max() > 0.01:
+        raise ValueError("surroundings.csv was made from other 311 files than those in raw")
+
+    with open(os.path.join(data, "places.csv"), newline="", encoding="utf-8") as fh:
+        pairs = {(r["street_a"], r["street_b"]): r for r in csv.DictReader(fh)}
+    reports = [(pair, t) for pair, t in wildlife_at_intersections(os.path.join(data, "dead_animals.csv"), FIRST, LAST.year) if t.date() <= LAST]
+    at, _ = crossing_events(reports, pairs, explain.DAYS, set(where))
+    events = np.array([sum(part for _, part in at.get(i, ())) for i in where], dtype=float)
+    if events.sum() <= 0:
+        raise ValueError("no events at these intersections")
+    volume = np.array([math.nan if v is None else v for v in (surroundings.number(r["day_volume"]) for r in rows)], dtype=float)
+    return City(np.array([int(r["ward"]) for r in rows]), np.array([hoods[r["neighbourhood"]] for r in rows]), kind, metres, metres <= NEAR,
+                requests, roughness(even, odd, kind), plain, volume, length, events)
+
+
+# The method tried where the truth is known
+
+def relative(values, kind):
+    """Each value over the average of its road class; 1 where it isn't known."""
+    out = np.ones(len(values))
+    for k in range(len(ROADS)):
+        at = (kind == k) & ~np.isnan(values)
+        if at.any() and values[at].mean() > 0:
+            out[at] = values[at] / values[at].mean()
+    return out
+
+
+# (what is true there, events go with this power of how busy a corner is, and with this of the city)
+INVENTED = (
+    ("reports follow the requests", 1.0, lambda c: 1.0),
+    ("they follow them half", 0.5, lambda c: 1.0),
+    ("the length of road counts too", 0.5, lambda c: relative(c.length, c.kind)),
+    ("vehicles count too", 0.5, lambda c: relative(c.volume, c.kind) ** 0.5),
+)
+
+
+def invent(city, effect, power, factor, rng):
+    """(requests, events), made up. How busy a corner really is lies around its real number of requests, as widely as the
+    even years lie from the odd ones. Places also differ for reasons nobody measured, one by one and by neighbourhood."""
+    n = len(city.kind)
+    requests, busy = np.zeros(n), np.zeros(n)
+    for k in range(len(ROADS)):
+        at = city.kind == k
+        x = city.requests[at] / city.noise[k]
+        if not at.any() or x.sum() <= 0:
+            continue
+        m = x.mean()
+        shape = m * m / max(x.var() - m, 1e-9)
+        true = rng.gamma(shape + x, 1 / (shape / m + 1))
+        requests[at], busy[at] = city.noise[k] * rng.poisson(true), true / m
+    rate = busy ** power * factor * effect ** city.near * np.exp(rng.normal(0, 0.3, city.hood.max() + 1)[city.hood]) * rng.gamma(1.0, 1.0, n)
+    for k in range(len(ROADS)):
+        at = city.kind == k
+        if at.any() and rate[at].sum() > 0:
+            rate[at] *= city.events[at].mean() / rate[at].mean()
+    return requests, rng.poisson(rate).astype(float)
+
+
+def trial(city, cities, boot):
+    times = weights(boot)
+    same = cells(city.kind)
+
+    def one(job):
+        world, effect, n = job
+        _, power, factor = INVENTED[world]
+        requests, events = invent(city, EFFECTS[effect], power, factor(city), np.random.default_rng([world, effect, n]))
+        got = [compare(city.ward, events, city.near, ~city.near, same)[0]]
+        for name, (cell, _) in holdings(city.kind, requests, city.volume, city.length).items():
+            found = compare(city.ward, events, city.near, ~city.near, cell, times if name == "requests" else None)
+            got.append(found[0])
+            if name == "requests":
+                says = verdict(*found[:3])
+        return got, says
+    jobs = [(w, e, n) for w in range(len(INVENTED)) for e in range(len(EFFECTS)) for n in range(cities)]
+    done = dict(zip(jobs, spread(one, jobs)))
+    print(f"Invented cities, {cities} of each kind. Times the events near a ravine, on average, with this held equal:\n")
+    print(f"  {'what is true there':30s} {'truth':>5s}  {'road class':>10s} {'+ requests':>10s} {'+ vehicles':>10s} {'+ length':>10s} {'all, coarse':>11s}")
+    for w, (name, _, _) in enumerate(INVENTED):
+        for e, effect in enumerate(EFFECTS):
+            mean = np.mean([done[w, e, n][0] for n in range(cities)], axis=0)
+            print(f"  {name if e == 0 else '':30s} {effect:5.2f}  " + " ".join(f"{v:{11 if i == 4 else 10}.2f}" for i, v in enumerate(mean)))
+    print("\nWhat the verdict was, with requests held equal, in % of the cities:")
+    for w, (name, _, _) in enumerate(INVENTED):
+        for e, effect in enumerate(EFFECTS):
+            said = collections.Counter(done[w, e, n][1] for n in range(cities))
+            print(f"  {name if e == 0 else '':30s} {effect:5.2f}  " + ", ".join(f"{s}: {100 * k / cities:.0f}" for s, k in said.most_common()))
+
+
+# The answer
+
+def show(label, got, says=False):
+    ratio, low, high, alone = got
+    print(f"  {label:58s} {ratio:5.2f}   {low:.2f} to {high:.2f}" + (f"   {verdict(ratio, low, high)}" if says else "")
+          + (f"   ({alone:.1%} of the events had nothing to be compared with)" if alone >= 0.0005 else ""))
+
+
+def reveal(city, boot):
+    times, near, far = weights(boot), city.near, ~city.near
+    got = lambda cell, first=near, second=far: compare(city.ward, city.events, first, second, cell, times)
+    same, held = cells(city.kind), holdings(city.kind, city.requests, city.volume, city.length, city.plain)
+    print("Times the events within 100 m of a ravine area, and the 95% interval (whole wards drawn again)")
+    show("same road class, as in tools/ravines", got(same))
+    print()
+    show("same road class, equally many other requests", got(held["requests"][0]), True)
+    print("\nWhat else could be behind it")
+    for name, what in (("a", "requests and vehicles a day"), ("b", "requests and length of road"),
+                       ("c", "only requests a valley can't cause"), ("d", "requests, vehicles and length, coarser")):
+        cell, before = held[name]
+        show(f"{name}  {what} ({(cell >= 0).sum()} places)", got(cell), True)
+        if before is not None:
+            show("   requests alone, at the same places", got(before))
+    print("\nEach road class by itself: as before, and with other requests held equal")
+    for k, road in enumerate(ROADS):
+        at = city.kind == k
+        middle = [float(np.median(city.requests[at & g])) if (at & g).any() else math.nan for g in (near, far)]
+        show(f"{road}, as before ({(at & near).sum()} near, {(at & far).sum()} far)", got(np.where(at, same, -1)))
+        show(f"   equally many requests (middle: {middle[0]:g} near, {middle[1]:g} far)", got(np.where(at, held["requests"][0], -1)))
+    print("\nBy distance, each against 500 m or more: as before, and with other requests held equal")
+    steps = np.array([ravines.band_of(m) for m in city.metres])
+    *closer, (_, _, away) = ravines.BANDS
+    for _, _, label in closer:
+        show(f"{label} ({(steps == label).sum()} places)", got(same, steps == label, steps == away))
+        show("   equally many requests", got(held["requests"][0], steps == label, steps == away))
+
+
+def main(argv):
+    opts, args, data, answer = {"--cities": 100, "--boot": 2000}, argv[1:], None, False
+    while args:
+        a = args.pop(0)
+        if a == "--reveal":
+            answer = True
+        elif a in opts:
+            try:
+                opts[a] = int(args.pop(0))
+            except (IndexError, ValueError):
+                print(f"{a} needs a number", file=sys.stderr)
+                return 1
+        elif data is None and not a.startswith("-"):
+            data = a
+        else:
+            print(__doc__, file=sys.stderr)
+            return 1
+    if not (1 <= opts["--cities"] <= 10_000 and 100 <= opts["--boot"] <= 100_000):
+        print("--cities between 1 and 10000, --boot between 100 and 100000", file=sys.stderr)
+        return 1
+    try:
+        city = read(data if data is not None else os.path.join(HERE, "..", "data"))
+    except (OSError, ValueError, KeyError, IndexError, TypeError, csv.Error, zipfile.BadZipFile) as e:
+        print(f"could not read the inputs: {e!r} (run tools/surroundings first, and the tools it names)", file=sys.stderr)
+        return 1
+    known = lambda v: (~np.isnan(v)).sum()
+    print(f"{len(city.kind)} intersections of streets, {city.near.sum()} of them within {NEAR:g} m of a ravine area; vehicles counted at "
+          f"{known(city.volume)}, length of road known at {known(city.length)}")
+    print(f"{city.requests.sum():.0f} other requests, {city.plain.sum():.0f} of them of kinds a valley can't cause. Between even and odd years they differ "
+          + ", ".join(f"{v:.1f}" for v in city.noise) + f" times as much as chance ({', '.join(ROADS)})\n")
+    if answer:
+        reveal(city, opts["--boot"])
+    else:
+        trial(city, opts["--cities"], opts["--boot"])
+        print("\nThe answer is hidden (--reveal shows it)")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

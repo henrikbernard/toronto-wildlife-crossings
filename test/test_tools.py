@@ -3039,6 +3039,142 @@ class Forecast(unittest.TestCase):
             self.assertEqual(run(forecast, "--back", d)[0], 1)
 
 
+class Recheck(unittest.TestCase):
+    """Needs numpy, like tools/explain."""
+
+    @classmethod
+    def setUpClass(cls):
+        global recheck
+        Explain.setUpClass()
+        recheck = load("recheck")
+
+    def test_like_with_like(self):
+        rng = np.random.default_rng(1)
+        n = 3000
+        kind, ward = rng.integers(0, 4, n), rng.integers(1, 26, n)
+        requests, events = rng.poisson(rng.gamma(1, 8, n)).astype(float), rng.poisson(3, n).astype(float)
+        volume = np.where(rng.random(n) < 0.3, np.nan, rng.random(n))
+        near = rng.random(n) < 0.25
+        cell = recheck.cells(kind, (requests, 10))
+        groups = []
+        for c in range(cell.max() + 1):                                    # one road class in each group, and no number of requests in two groups of it
+            at = cell == c
+            self.assertEqual(len(set(kind[at])), 1)
+            others = (kind == kind[at][0]) & ~at
+            self.assertFalse(set(requests[at]) & set(requests[others]))
+            groups.append((list(events[at & near]), list(events[at & ~near])))
+        self.assertGreater(cell.max(), 30)
+        ratio, low, high, alone = recheck.compare(ward, events, near, ~near, cell, recheck.weights(500))
+        self.assertAlmostEqual(ratio, lib.pooled(groups))                  # the same sum as in all the other tools
+        self.assertTrue(low < ratio < high and alone == 0)
+        two = recheck.cells(kind, (requests, 10), (volume, 3))
+        self.assertTrue(((two == -1) == np.isnan(volume)).all())
+        for c in range(two.max() + 1):                                     # finer groups lie inside groups by requests alone at the same places
+            self.assertEqual(len(set(recheck.cells(kind, (np.where(np.isnan(volume), np.nan, requests), 10))[two == c])), 1)
+        self.assertEqual(sorted(recheck.holdings(kind, requests, volume, volume)), ["a", "b", "d", "requests"])
+        self.assertEqual(set(recheck.cells(kind)), {0, 1, 2, 3})
+
+    def test_wards_are_drawn_whole(self):
+        ward = np.repeat(np.arange(1, 26), 40)
+        near = np.tile(np.arange(40) < 20, 25)
+        events = np.where(near, np.where(ward <= 5, 10.0, 1.0), 1.0)      # all of the difference is in five wards
+        cell = np.zeros(1000, dtype=int)
+        times = recheck.weights(400)
+        self.assertEqual((times.shape, set(times.sum(1))), ((400, 25), {25.0}))
+        ratio, low, high, _ = recheck.compare(ward, events, near, ~near, cell, times)
+        self.assertAlmostEqual(ratio, 2.8)
+        by_hand = sorted(1 + 9 * t[:5].sum() / 25 for t in times)
+        self.assertAlmostEqual(low, np.percentile(by_hand, 2.5))
+        self.assertAlmostEqual(high, np.percentile(by_hand, 97.5))
+        cell[:] = np.where(near & (ward == 1), 1, 0)                       # these have no far place like them
+        self.assertAlmostEqual(recheck.compare(ward, events, near, ~near, cell)[3], 200 / 1400)
+        self.assertTrue(math.isnan(recheck.compare(ward, events, near, ~near, cell - 9)[0]))
+        self.assertTrue(math.isnan(recheck.compare(ward, events * 0, near, ~near, cell, times)[0]))
+        cell[:] = 0
+        self.assertEqual(recheck.compare(ward, events * near, near, ~near, cell, times)[:1], (math.inf,))        # as lib.pooled has it
+        got = recheck.compare(ward, np.where(near | (ward == 1), 1.0, 0.0), near, ~near, cell, times)            # some draws miss the one ward with far events
+        self.assertEqual((got[0], recheck.verdict(*got[:3])), (25.0, "can't tell"))
+
+    def test_the_verdict(self):
+        says = [recheck.verdict(*x) for x in ((1.4, 1.1, 1.7), (1.23, 1.01, 1.5), (1.2, 1.01, 1.4), (1.1, 0.95, 1.22), (1.1, 0.9, 1.23), (1.3, 0.9, 1.8),
+                                              (0.8, 0.7, 0.9), (1.3, math.nan, math.nan))]
+        self.assertEqual(says, ["it stands"] * 2 + ["something, but mostly how busy the corners are", "it was how busy the corners are"] + ["can't tell"] * 2
+                         + ["the other way round", "can't tell"])
+
+    def test_the_road_a_corner_speaks_for(self):
+        lines = [("1", "bend", "local", 100.0), ("bend", "2", "local", 300.0),         # 400 m between them: 200 each
+                 ("2", "end", "local", 70.0),                                         # a dead end belongs to the last corner
+                 ("1", "3", "collector", 50.0), ("3", "3", "collector", 30.0),       # a loop
+                 ("x", "y", "local", 999.0), ("", "1", "local", 5.0), ("1", "2", "trail", 10.0)]
+        got = recheck.main_streets(lines, {"1": "local", "2": "local", "3": "collector", "4": "local"})
+        self.assertEqual(got, {"1": 200.0, "2": 270.0, "3": 55.0})                    # the collector says nothing for a local corner
+        got = recheck.main_streets([("1", "m", "local", 10.0), ("m", "2", "local", 10.0), ("m", "far", "local", 500.0)], {"1": "local", "2": "local"})
+        self.assertEqual(sum(got.values()), 520.0)
+        self.assertEqual(recheck.main_streets(lines[::-1], {"1": "local", "2": "local"}), {"1": 200.0, "2": 270.0})
+        line = json.dumps({"type": "MultiLineString", "coordinates": [[[-79.4, 43.7], [-79.4, 43.701]], [[-79.4, 43.8], [-79.4, 43.801]]]})
+        self.assertAlmostEqual(recheck.metres_of(line), 222.4, places=1)              # the gap between the parts isn't street
+        with self.assertRaises(ValueError):
+            recheck.metres_of('{"type": "Point", "coordinates": [1, 2]}')
+
+    def test_which_requests(self):
+        ours = "Transportation Services"
+        for kind in ("Road - Pot hole", "Traffic Signal Maintenance", "Missing/Damaged Signs", "PXO Maintenance", "Sidewalk Icy|| Needs Sand/Salt"):
+            self.assertTrue(recheck.no_valley(kind, ours), kind)
+        for kind in ("Pot hole on Expressway", "Bridge Icy Needs Sand/Salt", "Road - Sinking", "Storm Clean Up", "Investigate Policing", "Road - Cleaning/Debris"):
+            self.assertFalse(recheck.no_valley(kind, ours), kind)
+        self.assertFalse(recheck.no_valley("Election Signs", "Municipal Licensing & Standards"))
+        count, line = collections.Counter(), "2015-05-01 08:00:00.0000000,Closed,Intersection,A St,B St,Ward A,{},Transportation Services,x\r\n"
+        text = HEAD + line.format("Road - Pot hole") + line.format("Road - Sinking")
+        recheck.surroundings.other_requests(text, 2015, count, recheck.no_valley)
+        self.assertEqual(dict(count), {("A ST", "B ST"): 1})
+        surroundings.other_requests(text, 2015, count)                                 # without a wish, all of them
+        self.assertEqual(dict(count), {("A ST", "B ST"): 3})
+
+    def made_up(self, n=12000):
+        """Corners near a ravine are twice as busy."""
+        rng = np.random.default_rng(5)
+        kind, ward, near = rng.integers(0, 4, n), rng.integers(1, 26, n), rng.random(n) < 0.25
+        requests = rng.poisson(rng.gamma(2, 15, n) * (1 + near)).astype(float)
+        length = np.where(rng.random(n) < 0.02, np.nan, rng.gamma(4, 50, n))
+        volume = np.where(rng.random(n) < 0.3, np.nan, rng.gamma(2, 5000, n))
+        return recheck.City(ward, ward * 2 + rng.integers(0, 2, n), kind, np.where(near, 50.0, 400.0), near, requests, np.ones(4), requests, volume, length,
+                            rng.poisson(3, n).astype(float))
+
+    def test_the_truth_is_found(self):
+        city = self.made_up()
+        self.assertTrue((recheck.roughness(city.requests, city.requests, city.kind) == 1).all())
+        rng = np.random.default_rng(6)
+        true = rng.gamma(2, 4, 12000)
+        halves = [3.0 * rng.poisson(true * x) for x in (1, 2)]                         # three calls at a time, and one half has twice as many
+        self.assertTrue(np.allclose(recheck.roughness(*halves, city.kind), 3, atol=0.3))
+        for effect in recheck.EFFECTS:
+            raw, held = [], []
+            for n in range(6):
+                requests, events = recheck.invent(city, effect, 1.0, 1.0, np.random.default_rng(n))
+                raw.append(recheck.compare(city.ward, events, city.near, ~city.near, recheck.cells(city.kind))[0])
+                held.append(recheck.compare(city.ward, events, city.near, ~city.near, recheck.cells(city.kind, (requests, 10)))[0])
+            self.assertGreater(np.mean(raw), 1.6 * effect)
+            self.assertAlmostEqual(np.mean(held) / effect, 1, delta=0.12)
+        self.assertAlmostEqual(requests.sum() / city.requests.sum(), 1, delta=0.05)
+
+    def test_the_answer_is_hidden(self):
+        city = self.made_up()
+        was, recheck.read = recheck.read, lambda data: city
+        shown, recheck.reveal = recheck.reveal, lambda *a: self.fail("the answer was computed")
+        try:
+            code, out, err = run(recheck, "--cities", "1", "--boot", "100")
+            self.assertEqual((code, err), (0, ""))
+            self.assertIn("The answer is hidden", out)
+            recheck.reveal = shown
+            self.assertIn("Times the events within 100 m of a ravine area", run(recheck, "--reveal", "--boot", "100")[1])
+        finally:
+            recheck.read, recheck.reveal = was, shown
+        for wrong in (["--cities"], ["--cities", "0"], ["--boot", "x"], ["--open"]):
+            self.assertEqual(run(recheck, *wrong)[0], 1)
+        with tempfile.TemporaryDirectory() as d:
+            self.assertIn("could not read the inputs", run(recheck, d)[2])
+
+
 class Fetch(unittest.TestCase):
     def test_records_from_a_stream(self):
         items = [{"a": "x, [1] é", "b": [1, {"c": 2}]}, {"a": 'say "value": [', "b": []}, {"n": 3}]

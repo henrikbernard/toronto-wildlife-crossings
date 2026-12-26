@@ -181,6 +181,9 @@ Run them in this order:
   invented cities where the truth is known (half an hour on 16 processors). `--reveal` shows the
   answer for twenty wards, `--open` also for the five put away for the end. `--people` asks
   whether it is how many people there are, or who they are.
+- `python3 -I tools/recheck` does the comparison of `tools/ravines` again with more held equal: how many
+  other 311 requests a corner gets, the traffic, and the length of road it speaks for. It prints the answer
+  only with `--reveal`; the method was fixed before anyone had seen it. Needs numpy.
 - `python3 -I tools/forecast` makes three forecasts of where dead animals will be reported in 2027,
   by the plan of 2026-12-26 in FINDINGS.md: from each place's past alone, with its surroundings, and with single trees as well.
   Without an option it asks whether one year can tell them apart. `--back` tries them on 2023 to 2026,

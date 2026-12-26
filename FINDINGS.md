@@ -1490,3 +1490,41 @@ events they have, whatever comes out. But if a ravine makes no difference to equ
 those lists never looked at.
 
 **What it can't say.** Whether ravines matter to the animals. They live there, whoever calls. And as everywhere here: reports, not deaths.
+
+## 2026-12-26: the ravine recheck has its tool, and hasn't been asked yet
+
+`tools/recheck` carries out the plan above. This was written, reviewed and published before it was run on the real events.
+
+**One change to the plan, before any answer.** Where reports only follow the length of road and ravines do nothing, comparison *b* still saw
+1.07 times the events near them: three bands of length are too coarse, because a few corners speak for more than a kilometre. It
+now has six, and so has *d*. That leaves 1.04.
+
+**What the invented cities say.** The average of 100 cities of each kind: how many times the events near a ravine each comparison sees.
+
+| What is true there | a ravine really means | same road class | and requests | and vehicles (a) | and length (b) | all (d) |
+|---|---|---|---|---|---|---|
+| reports follow the requests | 1 | 1.04 | **1.00** | 1.00 | 0.99 | 0.99 |
+| | 1.52 | 1.59 | **1.54** | 1.53 | 1.51 | 1.51 |
+| they follow them half | 1 | 1.00 | **1.00** | 1.00 | 0.99 | 0.99 |
+| | 1.52 | 1.54 | **1.52** | 1.52 | 1.51 | 1.52 |
+| the length of road counts too | 1 | 1.30 | **1.26** | 1.21 | 1.04 | 1.04 |
+| | 1.52 | 1.97 | **1.92** | 1.84 | 1.57 | 1.58 |
+| vehicles count too | 1 | 1.02 | **1.01** | 1.00 | 0.99 | 0.99 |
+| | 1.52 | 1.55 | **1.54** | 1.52 | 1.50 | 1.51 |
+
+- **The method can be believed.** With requests held equal it sees nothing where there is nothing, and 1.52 where that is the truth. Where the truth
+  was 1 and reports followed how busy a corner is, it said "it stands" in none of 200 cities. In 17 of them it was sure of a small effect one
+  way or the other that wasn't there. Where the truth was 1.52 it always said "it stands".
+- **At exactly 1.23 it is a coin toss** between "it stands" and "something". That is what a limit is.
+- **Requests can't be behind much of it, and we know that now.** Corners near ravines hardly get more other requests than corners of the same
+  road class elsewhere. Even if reports followed the requests one to one, that would make 1.04 out of nothing, not 1.52.
+- **The length of road could be.** On major arterials a corner near a ravine speaks for 169 m of its main street in the middle case, further away for 114.
+  If twice the road meant twice the reports, that alone would look like 1.30, and holding requests equal wouldn't notice: it said "it stands" in 61
+  of 100 such cities. So the answer to look at closely is *b*, not only the verdict.
+
+**How rough a measure requests are.** Between even and odd years they differ by 1.3 to 1.9 times as much as chance would do. The invented cities have
+that roughness in them.
+
+Both reviewers found that a draw with events only near ravines was thrown away instead of counted as infinite, as the other tools do. There is none in
+data like ours, and it is fixed. One of them noticed that the numbers would have changed with every new month in the City's file. The plan
+says November 2026, and now the tool does too.
