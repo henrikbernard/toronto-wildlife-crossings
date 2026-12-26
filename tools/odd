@@ -40,7 +40,7 @@ import collections, csv, importlib.machinery, importlib.util, math, os, sys
 sys.dont_write_bytecode = True
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)        # -I leaves the script's folder off the path
-from lib import crossing_events, nice, spread, wildlife_at_intersections  # noqa: E402
+from lib import crossing_events, spread, wildlife_at_intersections  # noqa: E402
 
 
 def sibling(name):
@@ -52,7 +52,7 @@ def sibling(name):
 
 
 forecast, recheck = sibling("forecast"), sibling("recheck")     # tools/explain says so if numpy is missing
-explain, shortlist, surroundings = forecast.explain, forecast.shortlist, forecast.surroundings
+explain, surroundings = forecast.explain, forecast.surroundings
 np, ravines = explain.np, surroundings.ravines
 
 WARDS = forecast.ALL
@@ -221,10 +221,9 @@ def read(data):
         pairs = {(r["street_a"], r["street_b"]): r for r in csv.DictReader(fh)}
     reports = [(pair, t) for pair, t in wildlife_at_intersections(os.path.join(data, "dead_animals.csv"), YEARS[0], YEARS[-1]) if t.date() <= recheck.LAST]
     events, _ = forecast.events_in(crossing_events(reports, pairs, explain.DAYS, set(where))[0], where, YEARS)
-    names = {i: " / ".join(nice(n) for n in pair) for i, pair in shortlist.names_for(reports, pairs, set(where)).items()}
+    names = {}          # the City's, with every street that meets there. 311 gives only two of them, and not always the big ones
     for r in surroundings.table(os.path.join(data, "raw", "intersections.csv"), ["INTERSECTION_ID", "INTERSECTION_DESC"]):
-        if r["INTERSECTION_ID"] in where:
-            names.setdefault(r["INTERSECTION_ID"], r["INTERSECTION_DESC"])          # nobody ever reported anything there
+        names.setdefault(r["INTERSECTION_ID"], r["INTERSECTION_DESC"])
     for r in rows:
         r.update(length=str(lengths.get(r["id"], "")), name=names.get(r["id"], ""), at=at[r["id"]])
     P = explain.Places([{k: v for k, v in r.items() if k not in ("name", "at")} for r in rows], explain.PREDICTORS + LENGTH)
@@ -293,10 +292,10 @@ def reveal(city, boot, path):
             continue
         chosen = listed(city, which, got.extra)
         print(f"\nFAR {name.upper()} than expected: {which.sum()} corners, {len(chosen)} places on the list")
-        print(f"  {'':3s} {'':44s} {'ward':>4s} {'events':>6s} {'expected':>8s} {'a year':>7s}   {'since 2022':>12s}  {'ravine':>6s} {'road':>5s}")
+        print(f"  {'':3s} {'':60s} {'ward':>4s} {'events':>6s} {'expected':>8s} {'a year':>7s}   {'since 2022':>12s}  {'ravine':>6s} {'road':>5s}")
         for rank, (n, others) in enumerate(chosen, 1):
             r = city.rows[n]
-            print(f"  {rank:2d}. {r['name'][:44]:44s} {r['ward']:>4s} {real[n]:6.1f} {got.expected[n]:8.1f} {got.extra[n] / LONG:+7.1f}   {recent[n]:5.1f} : {now[n]:4.1f}  "
+            print(f"  {rank:2d}. {r['name'][:60]:60s} {r['ward']:>4s} {real[n]:6.1f} {got.expected[n]:8.1f} {got.extra[n] / LONG:+7.1f}   {recent[n]:5.1f} : {now[n]:4.1f}  "
                   f"{float(r['ravine_m']):4.0f} m {float(r['length'] or 'nan'):3.0f} m" + (f"   (+{len(others)} beside it)" if others else ""))
             out.append([name, rank, r["id"], " ".join(P.ids[m] for m in others), r["name"], *r["at"], r["ward"], r["road_class"], f"{real[n]:.6g}", f"{got.expected[n]:.2f}",
                         f"{real[n] / got.expected[n]:.2f}", f"{got.extra[n] / LONG:.2f}", f"{recent[n]:.6g}", f"{now[n]:.2f}", years[n], r["ravine_m"], r["passage_m"], r["length"]])

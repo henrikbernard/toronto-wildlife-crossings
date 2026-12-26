@@ -1653,3 +1653,68 @@ as everywhere here: reports, not deaths.
 Both reviewers found the same mistake: how sure we are was worked out with an approximation that is wrong where hardly anything is expected. It could have
 put quiet corners on the list of far fewer. It is exact now. One of them noticed that a report on New Year's Eve and one on January 1 could tie
 the two halves of the check together; that never happened in these 14 years.
+
+## 2026-12-26: the odd places. The answer
+
+Run once the method was public (commit cfa9ff1).
+
+**Far more: it holds.** Corners chosen from half of the years had **2.49 times** (2.14 to 2.83) what is expected in the other half, which had no part in
+choosing them. 91 of the 19,337 corners count as odd. These are the 25 places with the most events above what is expected:
+
+| | Where | Events since 2013 | expected | since 2022 | expected | Metres to a ravine area |
+|---|---|---|---|---|---|---|
+| 1 | Neilson Rd / Sheppard Ave E | 80 | 29 | 19 | 9 | 500 or more |
+| 2 | Kingston Rd / Port Union Rd / Sheppard Ave E | 64 | 21 | 14 | 7 | 279 |
+| 3 | Ellesmere Rd / Neilson Rd | 58 | 16 | 20 | 5 | 175 |
+| 4 | Dundas St W / Royal York Rd | 54 | 12 | 14 | 4 | 271 |
+| 5 | Bayview Ave / Moore Ave | 61 | 25 | 21 | 7 | 165 |
+| 6 | Sheppard Ave E / Meadowvale Rd | 54 | 16 | 18 | 5 | 202 |
+| 7 | Don Mills Rd / Eglinton Ave E | 58 | 23 | 22 | 7 | 209 |
+| 8 | York Mills Rd / Wilson Ave / Yonge St | 64 | 32 | 15 | 10 | 10 |
+| 9 | Park Rd / Rosedale Valley Rd | 61 | 30 | 19 | 10 | 0 |
+| 10 | Bayview Ave / Steeles Ave E | 54 | 23 | 24 | 8 | 13 |
+| 11 | Ellesmere Rd / Morningside Ave | 55 | 26 | 12 | 8 | 13 |
+| 12 | St Clair Ave E / Warden Ave | 52 | 25 | 12 | 7 | 17 |
+| 13 | Dufferin St / Steeles Ave W | 44 | 15 | 13 | 5 | 206 |
+| 14 | Bathurst St / Sheppard Ave W | 51 | 25 | 10 | 8 | 128 |
+| 15 | York Mills Rd / Banbury Rd / Chipstead Rd | 41 | 11 | 11 | 3 | 500 or more |
+| 16 | Martin Grove Rd / Mercury Rd / Westhumber Blvd | 42 | 15 | 13 | 5 | 21 |
+| 17 | Sheppard Ave E / Twyn Rivers Dr | 45 | 19 | 12 | 6 | 23 |
+| 18 | Bathurst St / Codsell Ave | 39 | 11 | 6 | 4 | 3 |
+| 19 | Lawrence Ave E / Scarborough Golf Club Rd | 38 | 12 | 10 | 4 | 500 or more |
+| 20 | Bayview Ave / Post Rd | 42 | 19 | 15 | 6 | 98 |
+| 21 | Martin Grove Rd / Porterfield Rd | 39 | 16 | 19 | 5 | 395 |
+| 22 | Mount Pleasant Rd / Roxborough Dr | 37 | 16 | 13 | 5 | 0 |
+| 23 | Eglinton Ave E / Pharmacy Ave | 35 | 13 | 15 | 4 | 396 |
+| 24 | Eglinton Ave W / Centennial Park Blvd | 32 | 10 | 7 | 3 | 23 |
+| 25 | Crescent Town Rd / Dawes Rd | 34 | 13 | 10 | 4 | 0 |
+
+"Expected" already takes in the size and length of the road, the traffic, a ravine nearby and how much people call there. So as far as the model can tell, none of these explains why a place is
+on this list. 13 of the 25 aren't on the shortlist of 2026-12-17, which only looked within 100 m of a ravine area.
+
+**Far fewer: no list.** Only two corners could be chosen from half of the years. They had next to nothing in the other half as well, but two are too few to judge by, so by our
+rule there is no list. The invented cities had warned us that this could happen. It doesn't mean that there are no such places.
+
+**Where a visit could start.** Our choice, made after seeing the list: places that are still far above what is expected since 2022, and two on one road.
+- **Martin Grove Rd, from Porterfield Rd to Mercury Rd / Westhumber Blvd.** Both corners are on the list, 450 m apart: 81 events where 31 are expected, and 32
+  against 9 since 2022. The stretch for a fence that was ranked third on 2026-12-20 begins at the second of them.
+- **Sheppard Ave E, from Twyn Rivers Dr to Meadowvale Rd.** Also both, 380 m apart: 99 against 35, and 30 against 11 since 2022.
+- **Ellesmere Rd / Neilson Rd.** Four times what is expected since 2022.
+- **Bayview Ave / Steeles Ave E.** A bridge or large culvert is 45 m away. Do animals use it, and if not, why not?
+
+What to look for, from the sidewalk and by day: a gap in a fence or hedge where a path comes out, tracks or droppings, a drain or culvert, garbage or food left out,
+places where a wall or a barrier leaves an animal on the road, and where along the road it would come out. A photo and the exact spot are worth more than any number here.
+
+**Looked at after the answer was known**, to see whether something ordinary is behind it:
+- Counted again with other code: the same number of events at all 25.
+- None of them comes from one bad year or one time of day. All have had events in at least 10 of the 14 years.
+- The model isn't wrong about long roads or busy corners in general. Corners with 600 m of road or more have 1.06 times what is expected, those where 15 events or more are
+  expected 1.05 times.
+- 311 names only two of the streets at a corner. "Banbury / Chipstead" is on York Mills Rd, and two ramps turned out to be Dundas St W / Royal York Rd. The tool now
+  gives the City's full names. No number changed.
+
+**What it doesn't show**
+- Why. That is what a visit is for.
+- Whether one person near there reports every animal. The data has no names of callers, and that is as it should be.
+- That these are the worst places. They are the most surprising ones. The busiest are on the shortlist.
+- As everywhere here: reports, not deaths.

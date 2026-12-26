@@ -46,6 +46,10 @@ place without reports hasn't been shown to be safe.
 - **A shortlist.** 1,685 places where an arterial road runs close to a ravine have a
   fifth of all events. The busiest are named in FINDINGS.md; most had an event in every
   one of the 14 years.
+- **Odd places.** At 91 corners far more dead animals are reported than one would expect from the road, the traffic, the
+  ravine and how much people call there. That isn't chance: corners chosen from half of the years had 2.5 times what is
+  expected in the other half. FINDINGS.md names 25 of them and says where a visit could start. Why they are odd, the data
+  can't say.
 - **Big roads keep a calendar of their own.** Compared with animals found at
   addresses, arterial roads have a larger share of their events in March to May and in
   September, and a smaller one in November and December: November was lower in every

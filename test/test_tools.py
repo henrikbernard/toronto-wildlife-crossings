@@ -3196,7 +3196,7 @@ class OddPlaces(unittest.TestCase):
         rate = np.exp(np.array([float(r["bins"]) for r in rows]) / 20) * np.where(P.kind <= 1, 1.0, 0.3)
         return odd.City(P, {y: rng.poisson(rate).astype(float) for y in odd.YEARS}, odd.Near([r["xy"] for r in rows]), rows), rng
 
-    HOLES = Explain.HOLES
+    HOLES, rows = Explain.HOLES, Explain.rows
 
     def test_neighbours(self):
         rng = random.Random(1)
@@ -3289,6 +3289,29 @@ class OddPlaces(unittest.TestCase):
         ratio, low, high, corners, holds = odd.check(city._replace(events=lucky), 300)["more"]
         self.assertTrue(not holds and ratio < 1.3 and corners == odd.TOP)
         self.assertEqual(odd.check(self.invented()[0], 300)["fewer"][3:], (0, False))
+
+    def test_from_the_files(self):
+        with tempfile.TemporaryDirectory() as d:
+            Explain.city(self, d, years=range(2013, 2027))
+            with open(os.path.join(d, "dead_animals.csv"), "a", newline="", encoding="utf-8") as fh:
+                csv.writer(fh).writerow(["2026-12-05 08:00:00", "wildlife", "Closed", "intersection", "", "A1-0 ST", "B1-0 ST", "", "x"])      # after the plan's last day
+            ids = [f"{w}-{n}" for w in range(1, 26) for n in range(24)]
+            os.mkdir(os.path.join(d, "raw"))
+            line = lambda n, a, b: [n, a, b, "Local", json.dumps({"type": "LineString", "coordinates": [[-79.4, 43.7], [-79.4, 43.702]]})]
+            for name, head, body in (("crossings.csv", places.CROSSINGS, [[i, 43.6 + 0.01 * k, -79.4, "local", 2, "minor"] for k, i in enumerate(ids)]),
+                                     ("raw/centreline.csv", odd.recheck.CENTRELINE, [line("7", "1-3", "x"), line("7", "1-3", "x"), line("8", "x", "2-3")]),
+                                     ("raw/intersections.csv", ["INTERSECTION_ID", "INTERSECTION_DESC"], [["1-3", "Big Rd / A St / B St"], ["1-3", "again"]])):
+                with open(os.path.join(d, name), "w", newline="", encoding="utf-8") as fh:
+                    csv.writer(fh).writerows([head, *body])
+            city = odd.read(d)
+            n = city.P.ids.index("1-3")
+            self.assertEqual((city.P.ids, city.rows[n]["name"], city.rows[0]["name"]), (ids, "Big Rd / A St / B St", ""))
+            self.assertAlmostEqual(float(city.rows[n]["length"]), 222.4, places=1)                # half of the 445 m to 2-3, each street once
+            self.assertAlmostEqual(city.P.raw[n, city.P.label.index("length of road (log)")], math.log1p(222.4), places=3)
+            self.assertEqual(city.rows[0]["length"], "")
+            with open(os.path.join(d, "dead_animals.csv"), newline="", encoding="utf-8") as fh:
+                self.assertEqual(odd.total(city, odd.YEARS).sum(), len(list(csv.reader(fh))) - 2)   # seven days apart, so each report is an event; but not the last
+            self.assertEqual([len(got) for got in city.near.of], [1] * 600)
 
     def test_hidden_until_asked(self):
         city, _ = self.invented()
