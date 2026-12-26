@@ -1386,3 +1386,44 @@ the answer of `tools/explain` for the twenty wards.
 
 Both reviewers found the same mistake before this was published: the scoring would have worked out from 2027 alone how carriageways
 share events. It is fixed, and there is a test for it.
+
+## 2026-12-26: can one year tell, and a look back
+
+Both were run once the tool was public (commit 64ea39e). The forecasts for 2027 themselves come in January.
+
+**Can one year tell the forecasts apart?** In 200 made-up years for each line, each with about 2,372 events, one of the three
+was exactly right:
+
+| What is exactly right | surroundings against plain | trees against surroundings |
+|---|---|---|
+| plain | worse in 100% (-5.4 points on average) | can't tell in 100% (0.0) |
+| surroundings | better in 100% (+5.5) | can't tell in 100% (-0.1) |
+| trees | better in 100% (+5.5) | can't tell in 100% (+0.1) |
+
+- **2027 can decide between the first two.** In these years the rule never got it wrong. The real year will be less
+  tidy, because places also change for reasons that no forecast knows.
+- **It can't decide about the trees, and we know that now.** Told about the trees, the model expects almost the same as before.
+  Even if the third forecast were exactly right, it would be only a tenth of a point ahead, and the rule asks for a whole one.
+
+**The look back.** Points for each year, forecast from the years before it:
+
+| | 2023 | 2024 | 2025 | 2026, to November |
+|---|---|---|---|---|
+| bare past | 60.1 | 58.0 | 52.2 | 62.1 |
+| plain | 78.7 | 76.0 | 72.4 | 80.7 |
+| surroundings | **84.4** | **81.5** | **78.0** | **86.1** |
+| trees | 84.4 | 81.6 | 78.1 | 86.1 |
+| surroundings against plain | +5.7 (3.9 to 7.7) | +5.5 (3.3 to 8.0) | +5.6 (3.5 to 8.0) | +5.4 (3.4 to 7.6) |
+| trees against surroundings | +0.0 (-0.2 to 0.3) | +0.1 (-0.1 to 0.3) | +0.0 (-0.2 to 0.3) | +0.1 (-0.1 to 0.3) |
+
+- **The surroundings add something to the past**, about five and a half points in every one of the four years. On 2026-12-23 the first look said
+  that there is little left for a clever model to add. There was a bit more than we thought. It is a hint: these
+  years have been looked at many times, and the brake was chosen on some of them. 2027 is the test.
+- **It doesn't help to name the worst places.** On their 100 highest places all of them, even the bare past, catch between 7% and 10% of the year's
+  events, now one a little ahead, now another. At a place with many events the past speaks for itself. The surroundings help
+  where there have been few.
+- **The trees add nothing to a forecast.** That doesn't mean trees don't matter to the animals. If they make a place worse, they have done
+  so for years, and it is in the place's past already. The question whether they explain anything where the past is hidden, as in
+  part B, hasn't been asked. The five wards for a fair answer are used up.
+
+As the plan says, all three get published in January, the third as well.
