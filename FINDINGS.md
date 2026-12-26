@@ -1585,3 +1585,47 @@ the difference between big roads and small ones.
 The number was computed a second time in a different way, with other code and other groups of like corners, and came out at 1.51.
 
 **Next:** the odd places, those with far more or far fewer events than one would expect.
+
+## 2026-12-26: the odd places (the plan)
+
+Written before the expected and the real number have been compared at any single corner.
+
+**The question.** At which corners are far more dead animals reported than one would expect there, and at which far fewer? Where there are more,
+something may be going on that no map shows: a gap in a hedge, a den, a drain, food left out. That is worth a visit. Where there are fewer,
+either something works, or nobody reports. Both would be good to know.
+
+**What is expected.** The model of 2026-12-23 with all its groups and the same brake, plus one new thing: the length of road a corner speaks for, which turned out
+to matter in the section above. It learns from the events of 2013 to November 2026. For each ward it learns from the other twenty-four,
+without the places within 300 m of it, so no corner has a say in what is expected of it. Then each ward is brought to its own
+total. If all of a ward reports more, that is a question about the ward and not about a corner.
+
+**When a corner is odd.** Corners differ more than chance allows, for reasons nobody measured. How much more is worked out for each road class, and a
+corner's number is pulled towards what is expected accordingly, as in the forecasts. After that:
+
+| | far more | far fewer |
+|---|---|---|
+| we are 95% sure that its true rate is | at least 1.5 times what is expected | at most half of it |
+| together with all corners within 250 m it has | at least 1.25 times what is expected | at most 0.8 times |
+| from 2022 to 2026 alone it has | more than expected | fewer than expected |
+
+The second line is there because people name one corner and not the one beside it. The third, because a place that has been put right, or got a
+new name, isn't worth a visit.
+
+**The list.** At most 25 of each kind. They are ranked by how many events a year there are above what is expected, or below it, after the pull, because that is the number of
+animals. A corner within 250 m of one already on the list goes with that one.
+
+**Is it more than chance?** The worst of 19,337 corners look bad in any case. So the choice is made once from the odd years alone and checked in the even
+ones, and the other way round, with everything learned again from the years used for choosing (and without the third line, which needs both).
+In the years that had no part in choosing them
+- the corners with far more must have at least 1.5 times what is expected, with a 95% interval above 1 (wards drawn again);
+- those with far fewer at most two thirds, with an interval below 1.
+
+If one of the two fails, that list isn't published as a list of odd places, and we say so. We expect both to hold: a place's own past is known to add
+something to its surroundings.
+
+**First on invented cities.** Once with nothing but chance: how many corners get on the list by mistake? And once with 40 corners on arterial roads that really have three times
+what is expected, and 40 that have a fifth of it: how many of them are found?
+
+**What it can't say.** Why a corner is odd: the list is a list of questions. A single person who reports every animal at one corner looks exactly like a bad corner.
+A corner that isn't on it can be just as bad, if a big road beside a ravine makes that the expected thing: those are on the shortlist. And
+as everywhere here: reports, not deaths.
