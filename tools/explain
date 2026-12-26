@@ -142,7 +142,7 @@ class Places:
     """The intersections and what is known about each. raw has a column per predictor, nan where it
     isn't known, and then a column per predictor with gaps that says where they are."""
 
-    def __init__(self, rows):
+    def __init__(self, rows, predictors=PREDICTORS):
         self.ids = [r["id"] for r in rows]
         self.ward = np.array([int(r["ward"] or 0) for r in rows])
         self.kind = np.array([CLASSES.index(r["road_class"]) for r in rows])
@@ -151,12 +151,12 @@ class Places:
         near = [{int(w) for w in r["near_wards"].split()} for r in rows]
         self.near = {w: np.array([w in s for s in near]) for w in range(1, 26)}
         facts = [{k: v if k in TEXT else surroundings.number(v) for k, v in r.items()} for r in rows]
-        raw = np.array([[np.nan if v is None else v for v in (get(f) for _, _, get in PREDICTORS)] for f in facts], dtype=float)
+        raw = np.array([[np.nan if v is None else v for v in (get(f) for _, _, get in predictors)] for f in facts], dtype=float)
         gaps = np.isnan(raw)
         holed = np.flatnonzero(gaps.any(0))
         self.raw = np.hstack([raw, gaps[:, holed].astype(float)])
-        self.group = np.array([g for g, _, _ in PREDICTORS] + [PREDICTORS[j][0] for j in holed])
-        self.label = [n for _, n, _ in PREDICTORS] + [PREDICTORS[j][1] + ": not known" for j in holed]
+        self.group = np.array([g for g, _, _ in predictors] + [predictors[j][0] for j in holed])
+        self.label = [n for _, n, _ in predictors] + [predictors[j][1] + ": not known" for j in holed]
 
     def columns(self, *groups):
         """Which columns belong to these groups."""
@@ -330,15 +330,16 @@ class Score:
 
     SCALES = np.geomspace(0.25, 4, 33)       # the middle one is 1
 
-    def __init__(self, P, past, later, prior, wards, share=None):
-        """share: what part of an event counts at a place, on average (1, or 1/2 where two carriageways share them)."""
+    def __init__(self, P, past, later, prior, wards, share=None, own=None):
+        """share: what part of an event counts at a place, on average (1, or 1/2 where two carriageways share them).
+        own: what to take for the true rates instead of each place's own past pulled towards its road class."""
         self.rows = np.isin(P.ward, wards)
         self.at = np.searchsorted(np.array(wards), P.ward[self.rows])      # wards come in ascending order
         self.n, self.y = len(wards), later[self.rows]
         if not np.isfinite(self.y).all() or self.y.sum() <= 0:
             raise ValueError("scoring at places whose events aren't known, or that have none")
         self.events = self.per_ward(self.y)
-        self.own = pulled(P, past, prior, self.rows)
+        self.own = pulled(P, past, prior, self.rows) if own is None else own
         mu = self.own[self.rows]
         self.own_sums = self.per_ward(mu)
         self.scale = self.y.sum() / mu.sum()

@@ -133,7 +133,7 @@ Only Toronto has been looked at so far.
 
 ## Tools
 
-Python 3, standard library only, except `tools/explain`, which needs numpy. `-I` keeps Python from loading code out of the
+Python 3, standard library only, except `tools/explain` and `tools/forecast`, which need numpy. `-I` keeps Python from loading code out of the
 current folder, which matters next to downloaded files.
 
 Run them in this order:
@@ -173,7 +173,7 @@ Run them in this order:
 - `python3 -I tools/sickness` asks whether deaths on big roads rise and fall with the waves of
   sickness among the city's wildlife, as deaths at addresses do. It too prints the answer only
   with `--reveal`. Its checks take half an hour on 16 processors.
-- `python3 -I tools/surroundings` measures what lies around each intersection: trees, water,
+- `python3 -I tools/surroundings` measures what lies around each intersection: woods and single trees, water,
   food, traffic, people (`data/surroundings.csv`). It only measures. The reports of dead
   animals have no part in it; comparing comes later, by the plan of 2026-12-23 in FINDINGS.md.
 - `python3 -I tools/explain` predicts the events at an intersection from its surroundings
@@ -181,6 +181,10 @@ Run them in this order:
   invented cities where the truth is known (half an hour on 16 processors). `--reveal` shows the
   answer for twenty wards, `--open` also for the five put away for the end. `--people` asks
   whether it is how many people there are, or who they are.
+- `python3 -I tools/forecast` makes three forecasts of where dead animals will be reported in 2027,
+  by the plan of 2026-12-26 in FINDINGS.md: from each place's past alone, with its surroundings, and with single trees as well.
+  Without an option it asks whether one year can tell them apart. `--back` tries them on 2023 to 2026,
+  `--write` writes `forecast/2027.csv`, once, and `--score` says how they did when 2027 is over.
 - `python3 -I tools/map` builds the data files for the map page in `map/`.
 - `python3 -I test/test_tools.py` runs the tests.
 

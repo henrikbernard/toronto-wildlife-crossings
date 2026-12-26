@@ -2154,6 +2154,15 @@ class Sickness(unittest.TestCase):
             self.assertEqual(run(sickness, *bad)[0], 1)
 
 
+def dots_bytes(points):
+    """A minimal shapefile of points; None gives an empty record."""
+    body = b""
+    for n, p in enumerate(points, 1):
+        rec = struct.pack("<i", 0) if p is None else struct.pack("<i2d", 1, *p)
+        body += struct.pack(">ii", n, len(rec) // 2) + rec
+    return struct.pack(">i", 9994) + b"\0" * 96 + body
+
+
 def dbf_bytes(fields, rows):
     """A minimal dbf table: fields as (name, width), rows of text."""
     width = 1 + sum(w for _, w in fields)
@@ -2318,6 +2327,39 @@ class Surroundings(unittest.TestCase):
             with self.assertRaises(ValueError):
                 surroundings.dbf(bad)
 
+    def test_single_trees(self):
+        table = dbf_bytes([("A", 3), ("HIGH", 6), ("B", 2)], [("x", str(n), "7") for n in range(9000)] + [("y", "", "8"), ("z", "1.5", "")])
+        got = surroundings.dbf_column(io.BytesIO(table), "HIGH")               # more rows than are read at once
+        self.assertEqual((got[:3], got[8999:], len(got)), ([0, 1, 2], [8999, None, 1.5], 9002))
+        self.assertEqual(surroundings.dbf_column(io.BytesIO(table), "B")[-2:], [8, None])
+        for bad, name in ((table[:8] + b"\x1f\0" + table[10:], "HIGH"), (table, "NOPE"), (table[:-1], "HIGH"), (table[:-11], "HIGH"), (table[:40], "HIGH"), (b"", "HIGH")):
+            with self.assertRaises(ValueError):
+                surroundings.dbf_column(io.BytesIO(bad), name)
+        near, far = self.at(10, 0), [10.0, 10.0]
+        shp = dots_bytes([near, None, far, self.at(20, 0)])
+        self.assertEqual([p and list(p) for p in surroundings.dots(shp)], [near, None, far, self.at(20, 0)])
+        for bad in (b"", shp[:-1], shp[:-24], shp_bytes([[self.box(0, 0, 9, 9)]])):
+            with self.assertRaises(ValueError):
+                surroundings.dots(bad)
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, "t.zip")
+            for heights, want in ((["20", "30", "40", ""], [20, None]), (["20"], None)):
+                with zipfile.ZipFile(p, "w") as z:
+                    z.writestr("t.shp", shp)
+                    z.writestr("t.dbf", dbf_bytes([("DERIVED_HE", 9)], [(h,) for h in heights]))
+                if want is None:
+                    with self.assertRaises(ValueError):                        # one height for four trees
+                        surroundings.trees_from_the_air(p)
+                else:                                                          # the empty record and the one far away are gone, with their heights
+                    self.assertEqual([h for _, _, h in surroundings.trees_from_the_air(p)], want)
+        tree = lambda name, trunk, at=near: {"SPECIES_COMMON_NAME": name, "TREE_SIZE_DBH": trunk, "geometry": json.dumps(
+            at and {"type": "MultiPoint", "coordinates": [at]})}
+        thick, food = surroundings.city_trees([
+            tree("Oak, red", "60"), tree("Maple, Norway", "59.9"), tree("Maple, silver", "250"), tree("Elm", "250.1"), tree("Elm", "100000"),
+            tree("Blue Beech", "10"), tree("Mountain ash, oak leaf", "10"), tree("Horsechestnut", ""), tree("Butternut hybrid", ""),
+            tree("Apple, Sargents", "None"), tree("Oak, bur", "90", None), tree("Oak, bur", "90", far)])
+        self.assertEqual((len(thick), len(food)), (2, 3))
+
     def test_census(self):
         rows = census_rows((7, 1000, 200, 400, 100, 300, 80000, 250, 500), (12, 3000, 300, 0, 0, 10, 60000, 30, 1500))
         with tempfile.TemporaryDirectory() as d:
@@ -2411,6 +2453,11 @@ class Surroundings(unittest.TestCase):
         write("raw/structures.csv", ["STR_USE", "CATEGORY", "LOC_DESC", "geometry"], [
             ["Culvert", "City Transportation Services", "Main Street over Little Creek", spot(0, 60)],
             ["Road Bridge", "City Transportation Services", "Main Street over CNR", spot(1000, 10)]])
+        with zipfile.ZipFile(os.path.join(d, "raw", "tree_points.zip"), "w") as z:
+            z.writestr("t.shp", dots_bytes([self.at(0, 10), self.at(0, 249), self.at(0, 251), self.at(1000, 0)]))
+            z.writestr("t.dbf", dbf_bytes([("DERIVED_HE", 9)], [("19.9",), ("20",), ("30",), ("",)]))
+        write("raw/street_trees.csv", ["_id", "SPECIES_COMMON_NAME", "TREE_SIZE_DBH", "geometry"], [
+            ["1", "Oak, red", "80", spot(0, 5)], ["2", "Cherry", "5", spot(5, 0)], ["3", "Elm", "70", spot(1000, 5)], ["4", "Elm", "70", "null"]])
         write("raw/litter_bins.csv", ["STATUS", "geometry"], [
             ["Existing", spot(10, 0)], ["Existing", spot(0, 240)], ["Existing", spot(0, 260)], ["Temporarily Removed", spot(5, 0)]])
         with zipfile.ZipFile(os.path.join(d, "raw", "daytime_collection.zip"), "w") as z:
@@ -2442,10 +2489,10 @@ class Surroundings(unittest.TestCase):
             same(one, ward="3", near_wards="11", neighbourhood="7", road_class="major arterial", streets="3", ravine_m="12.5",
                  day_volume="30000", speed85="", vehicles_h="200", walkers_h="10", limit="60", bins="2", daytime="0", requests="8",
                  detached="0.25", income="80000", renters="0.75", older="0.1", language="0.25", born_abroad="0.5", density="1000",
-                 green="0", zone_flats="0", zone_work="0")
+                 green="0", zone_flats="0", zone_work="0", single_trees="2", tall_trees="1", thick_trees="1", food_trees="2")
             same(two, ward="11", near_wards="", neighbourhood="12", streets="1", ravine_m="500", day_volume="", speed85="31", vehicles_h="",
                  walkers_h="", limit="60", bins="0", daytime="1", requests="0", trees="0", green="1", zone_houses="0", zone_shops="0",
-                 water_m="500", passage_m="500", detached="0", density="1000")
+                 water_m="500", passage_m="500", detached="0", density="1000", single_trees="1", tall_trees="0", thick_trees="1", food_trees="0")
             for k, want in (("trees", 0.5), ("zone_houses", 0.5), ("zone_shops", 0.5)):
                 self.assertAlmostEqual(float(one[k]), want, delta=0.03)
             self.assertAlmostEqual(float(one["water_m"]), 100, delta=0.2)
@@ -2490,11 +2537,12 @@ class Explain(unittest.TestCase):
 
     def rows(self, per_ward=24, seed=1):
         """A city of 25 wards in a line, the first and last place of each within 300 m of the ward next door."""
-        rng, out = random.Random(seed), []
+        rng, trees, out = random.Random(seed), random.Random(f"trees {seed}"), []
         for ward in range(1, 26):
             for n in range(per_ward):
                 r = dict.fromkeys(surroundings.OUT, "")
-                r.update({c: f"{rng.random():.4f}" for c in surroundings.OUT[5:]})
+                r.update({c: f"{rng.random():.4f}" for c in surroundings.OUT[5:] if not c.endswith("_trees")})
+                r.update({c: str(trees.randrange(300)) for c in surroundings.OUT if c.endswith("_trees")})
                 r.update(id=f"{ward}-{n}", ward=str(ward), neighbourhood=str(ward * 2 + n % 2), road_class=surroundings.ROADS[n % 4],
                          near_wards=str(ward - 1) if n == 0 and ward > 1 else str(ward + 1) if n == per_ward - 1 and ward < 25 else "",
                          streets=str(rng.choice((2, 3, 4, 5))), ravine_m=f"{rng.uniform(0, 500):.1f}", bins=str(rng.randrange(20)),
@@ -2671,14 +2719,14 @@ class Explain(unittest.TestCase):
         self.assertEqual([explain.verdict(x).split()[2] for x in (65.0, 64.9, 50.0)], ["explain", "add", "add"])
         self.assertIn("hardly more", explain.verdict(49.9))
 
-    def city(self, d, closed_times=1, by="bins", per=12):
+    def city(self, d, closed_times=1, by="bins", per=12, years=range(2013, 2026)):
         rng = random.Random(5)
         rows = self.rows()
         reports, pairs = [], []
         for r in rows:
             pairs.append([f"A{r['id']} ST", f"B{r['id']} ST", "one", "road", "", "", "0", "", r["id"]])
             rate = 0.12 * (4 if r["road_class"] == "major arterial" else 1) * math.exp(float(r[by]) / per)
-            for year in range(2013, 2026):
+            for year in years:
                 n = sum(rng.random() < rate for _ in range(8)) * (closed_times if int(r["ward"]) in explain.CLOSED else 1)
                 for k in range(n):
                     when = datetime.datetime(year, 1, 5, 8) + datetime.timedelta(days=7 * k)
@@ -2816,6 +2864,179 @@ class Explain(unittest.TestCase):
                 self.assertEqual(run(explain, d)[0], 1)
         finally:
             explain.STAGES = stages
+
+
+class Forecast(unittest.TestCase):
+    """Needs numpy, like tools/explain."""
+    HOLES, rows, city = Explain.HOLES, Explain.rows, Explain.city
+
+    @classmethod
+    def setUpClass(cls):
+        global forecast
+        Explain.setUpClass()
+        forecast = load("forecast")
+
+    def places(self):
+        rows = self.rows()
+        return explain.Places(rows), explain.Places(rows, forecast.explain.PREDICTORS + forecast.TREES)
+
+    def test_the_pull(self):
+        P, _ = self.places()
+        rng = np.random.default_rng(1)
+        everywhere = np.ones(len(P.ids), dtype=bool)
+        past = rng.poisson(rng.gamma(0.7, 6, len(P.ids))).astype(float)
+        plain = forecast.towards(P, past, forecast.average(P, past))
+        np.testing.assert_allclose(plain, explain.pulled(P, past, everywhere, everywhere))      # the plain one is the one tools/explain compares with
+        expected = rng.uniform(2, 20, len(P.ids))
+        chance = rng.poisson(expected).astype(float)                                            # they differ from it by chance alone
+        self.assertLess(np.abs(forecast.towards(P, chance, expected) / expected - 1).mean(), 0.1)
+        wild = expected * rng.choice([0.1, 3], len(P.ids))                                      # by far more than chance
+        got = forecast.towards(P, wild, expected)
+        self.assertLess(np.abs(got - wild).mean(), 0.2 * np.abs(got - expected).mean())
+        self.assertTrue(((got - expected) * (wild - expected) >= 0).all())
+        past[P.kind == 3] = 0
+        self.assertTrue((forecast.towards(P, past, forecast.average(P, past))[P.kind == 3] == 1e-6).all())
+
+    def test_no_past_gets_in_twice(self):
+        P, with_trees = self.places()
+        past = np.random.default_rng(2).poisson(5, len(P.ids)).astype(float)
+        was = forecast.model(P, past)
+        other = past.copy()
+        other[P.ward == 7] *= 9
+        now = forecast.model(P, other)
+        np.testing.assert_array_equal(now[P.ward == 7], was[P.ward == 7])                       # what a ward had says nothing about what is expected there
+        self.assertTrue((now[P.ward != 7] != was[P.ward != 7]).all())
+        self.assertEqual(len(with_trees.label) - len(P.label), 4)
+        city = forecast.City(P, with_trees, None, None, None, None)
+        made = forecast.forecasts(city, past)
+        self.assertEqual(list(made), list(forecast.KINDS))
+        with_trees.raw[:, [n in {t[1] for t in forecast.TREES} for n in with_trees.label]] = 1.0         # the same trees everywhere
+        same = forecast.forecasts(city, past)
+        np.testing.assert_allclose(same["trees"], made["surroundings"])
+        np.testing.assert_array_equal(same["surroundings"], made["surroundings"])
+        self.assertGreater(np.abs(made["trees"] - made["surroundings"]).max(), 1e-6)
+
+    def test_the_rule(self):
+        P, _ = self.places()
+        rng = np.random.default_rng(3)
+        true = rng.gamma(1, 6, len(P.ids)) + 0.1
+        later, drawn, alike = rng.poisson(true).astype(float), forecast.draws(300), np.ones(len(true))
+        score = explain.Score(P, None, later, None, forecast.ALL, own=true)
+        self.assertEqual(forecast.compare(score, true, alike, drawn)[3], "better")
+        self.assertEqual(forecast.compare(score, alike, true, drawn)[3], "worse")
+        gain, low, high, says = forecast.compare(score, true, true * 2, drawn)                  # only the differences between places count
+        self.assertEqual((round(gain, 9), says), (0, "can't tell"))
+        nearly = true * 0.999 + alike * 0.001
+        self.assertEqual(forecast.compare(score, true, nearly, drawn)[3], "can't tell")          # surely better perhaps, but by less than a point
+        top = np.zeros(len(true))
+        top[5:105] = 1
+        self.assertEqual(forecast.at_the_top(top, later), later[5:105].sum() / later.sum())
+
+    def test_which_year_and_what_part(self):
+        day = lambda y, part: (datetime.datetime(y, 6, 1), part)
+        events, share = forecast.events_in({"a": [day(2012, 1), day(2013, 1), day(2014, 0.5)], "b": [day(2014, 0.5), day(2014, 0.5)], "c": [day(2012, 0.5)]},
+                                           {"a": 0, "b": 1, "c": 2}, (2013, 2014))
+        self.assertEqual(({y: list(v) for y, v in events.items()}, [round(float(s), 6) for s in share]), ({2013: [1, 0, 0], 2014: [0.5, 1, 0]}, [0.833333, 0.5, 1]))
+
+    def test_sharing_doesnt_depend_on_the_year(self):
+        with tempfile.TemporaryDirectory() as d:
+            line = lambda when, a: [f"{when} 08:00:00", "wildlife", "Closed", "intersection", "", a, "B ST", "", "x"]
+            for name, head, body in (("places.csv", places.OUT, [["A ST", "B ST", "near", "road", "", "", "9", "", "1 2"], ["C ST", "B ST", "one", "road", "", "", "0", "", "3"]]),
+                                     ("dead_animals.csv", extract.OUT, [line("2020-05-05", "A ST"), line("2027-05-05", "C ST")])):
+                with open(os.path.join(d, name), "w", newline="", encoding="utf-8") as fh:
+                    csv.writer(fh).writerows([head, *body])
+            events, share, last, names = forecast.reported(d, ["1", "2", "3"], range(2013, 2028))
+            self.assertEqual((list(events[2027]), list(events[2020]), list(share)), ([0, 0, 1], [0.5, 0.5, 0], [0.5, 0.5, 1]))
+            self.assertEqual((last.year, names["3"]), (2027, "C St / B St"))
+
+    def test_from_the_trial_to_the_score(self):
+        with tempfile.TemporaryDirectory() as top:
+            d, path = os.path.join(top, "data"), os.path.join(top, "forecast", "2027.csv")
+            os.mkdir(d)
+
+            def more(*days):
+                with open(os.path.join(d, "dead_animals.csv"), "a", newline="", encoding="utf-8") as fh:
+                    csv.writer(fh).writerows([f"{day} 08:00:00", "wildlife", "Closed", "intersection", "", "A1-0 ST", "B1-0 ST", "", "x"] for day in days)
+            self.city(d, years=range(2013, 2027))
+            with open(os.path.join(d, "crossings.csv"), "w", newline="", encoding="utf-8") as fh:
+                csv.writer(fh).writerows([places.CROSSINGS] + [[r["id"], "43.7", "-79.4", r["road_class"], 2, "minor"] for r in self.rows()])
+            code, out, err = run(forecast, "--years", "4", "--boot", "100", d)
+            self.assertEqual(code, 0, err)
+            self.assertEqual(sum("against" in line for line in out.splitlines()), 9)
+            code, out, err = run(forecast, "--back", "--boot", "100", d)
+            self.assertEqual(code, 0, err)
+            self.assertRegex(out, r"2023, from 2013 to 2022 \(\d+ events\)")
+            self.assertRegex(out, r"2026, up to \w+ \d\d, from 2013 to 2025")
+            self.assertEqual(out.count("plain against bare past"), 4)
+
+            def refused(why, *options):
+                code, out, err = run(forecast, "--write", *options, d)
+                self.assertEqual((code, os.path.exists(path)), (1, False))
+                self.assertIn(why, err)
+            refused("600 intersections, and the plan is about 19337")
+            forecast.PLACES = 600
+            refused("more than December is missing", "--without-december")
+            more("2026-11-29")
+            refused("If December still isn't there")
+            forecast.today = lambda: datetime.date(2027, 1, 24)
+            refused("If December still isn't there", "--without-december")
+            forecast.today = lambda: datetime.date(2027, 1, 25)
+            refused("If December still isn't there")
+            self.assertEqual(run(forecast, "--write", "--without-december", d)[0], 0)
+            with open(path, newline="", encoding="utf-8") as fh:
+                rows = list(csv.DictReader(fh))
+            self.assertEqual((len(rows), list(rows[0]), rows[0]["intersection"]), (600, forecast.OUT, "A1-0 St / B1-0 St"))
+            city = forecast.read(d)
+            past = forecast.before(city, 2027)
+            made = forecast.forecasts(city, past)
+            usual = np.mean([city.events[y].sum() for y in (2022, 2023, 2024, 2025)])
+            for k in forecast.KINDS:
+                np.testing.assert_allclose([float(r[k]) for r in rows], made[k] / made[k].sum() * usual, rtol=1e-3)
+            np.testing.assert_allclose([float(r["past"]) for r in rows], past)
+            code, out, err = run(forecast, "--write", "--without-december", d)
+            self.assertEqual(code, 1)
+            self.assertIn("made once", err)
+
+            more("2026-12-20")
+            os.rename(path, path + ".kept")
+            self.assertEqual(run(forecast, "--write", d)[0], 0)                        # with December it needs no permission
+            os.replace(path + ".kept", path)
+            code, out, err = run(forecast, "--score", d)
+            self.assertEqual(code, 1)
+            self.assertIn("isn't over", err)
+            os.rename(path, path + ".kept")
+            with open(os.path.join(d, "dead_animals.csv"), "a", newline="", encoding="utf-8") as fh:
+                csv.writer(fh).writerow(["2027-01-02 08:00:00", "domestic", "Closed", "address", "M1M", "", "", "", "x"])   # any kind will do
+            refused("too late")
+            os.rename(path + ".kept", path)
+
+            more("2027-01-20", "2027-12-27")
+            self.assertIn("isn't over", run(forecast, "--score", d)[2])
+            with open(os.path.join(d, "dead_animals.csv"), "a", newline="", encoding="utf-8") as fh:       # a street that places.csv doesn't know
+                csv.writer(fh).writerow(["2028-01-05 08:00:00", "wildlife", "Closed", "intersection", "", "NEW ST", "NEWER ST", "", "x"])
+            code, out, err = run(forecast, "--score", "--boot", "100", d)
+            self.assertEqual(code, 0, err)
+            self.assertIn("No reports at all in month 2, 3, 4", out)
+            self.assertIn("no verdict", out)
+            self.assertNotIn("points", out)
+            self.city(d, years=range(2013, 2028))
+            more("2027-12-28")
+            few, forecast.FEWEST = forecast.FEWEST, 100
+            try:
+                code, out, err = run(forecast, "--score", "--boot", "100", d)
+            finally:
+                forecast.FEWEST = few
+            self.assertEqual(code, 0, err)
+            self.assertRegex(out, r"trees against surroundings: [+-]\d+\.\d \(.*\)   (better|worse|can't tell)")
+            with open(path, encoding="utf-8") as fh:
+                whole = fh.readlines()
+            with open(path, "w", encoding="utf-8") as fh:
+                fh.writelines(whole[:-1])
+            self.assertIn("doesn't have the 600 intersections", run(forecast, "--score", d)[2])
+            for bad in (["--nope"], ["--boot", "5"], ["--years"], ["--without-december"], ["--back", "--score"]):
+                self.assertEqual(run(forecast, *bad, d)[0], 1)
+            os.remove(os.path.join(d, "surroundings.csv"))
+            self.assertEqual(run(forecast, "--back", d)[0], 1)
 
 
 class Fetch(unittest.TestCase):

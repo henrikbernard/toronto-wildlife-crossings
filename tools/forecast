@@ -1,0 +1,359 @@
+#!/usr/bin/env python3
+"""Where will dead animals be reported in 2027, compared with everywhere else? Three forecasts.
+
+Usage: python3 -I tools/forecast [--years N] [--boot N] [data_dir]
+       python3 -I tools/forecast --back | --write [--without-december] | --score [--boot N] [data_dir]
+       (defaults: 200 made-up years, 2000 resamples, data)
+Reads  data/surroundings.csv (tools/surroundings), data/dead_animals.csv (tools/extract), and
+       data/places.csv and data/crossings.csv (tools/places)
+Writes forecast/2027.csv, next to the data folder and in git, only with --write and only once
+Needs  numpy, as tools/explain does
+
+This follows the plan of 2026-12-26 in FINDINGS.md, written before any of the three was computed.
+Each starts from a place's own events since 2013 and pulls them towards what one would expect there,
+the more so the less the past can be told from chance. They differ in what they expect:
+
+  plain          the average of the place's road class
+  surroundings   what the model of tools/explain says, going by what lies around the place. For each ward it
+                 learns from the other twenty-four, without the places within 300 m of it
+  trees          the same, told about single trees as well: how many can be seen from the air within 250 m,
+                 how many of those are tall, how many City trees have a thick trunk, how many bear food
+
+  (no option)  can one year tell them apart? In made-up years in which one of the three is exactly right:
+               how often the rule notices, and how often it sees a difference that isn't there
+  --back       the same three for 2023 to 2026, each from the years before. A hint and no test: these years
+               have been looked at many times
+  --write      the forecasts for 2027. Refuses once the data has any report from 2027, or if they are written
+               already. Refuses without the reports of December 2026; from January 25 on --without-december
+               lets it go ahead
+  --score      how they did, once 2027 is over: when the data reaches into its last days or into 2028
+
+THE RULE. Forecasts are scored by the explainable part, as in tools/explain: 0 if all places are taken as
+alike, 100 if only chance is left (taking the plain forecast for the true rates). One is better than another
+if it gets at least 1 point more with a 95% interval above 0 (whole wards drawn again), worse if it is the
+other way round. Anything between is "can't tell". The plain one has to beat the bare past: the number of
+events so far, plus 0.05, because nothing can be scored that calls an event impossible. With fewer than
+1,000 events in 2027 there is no verdict.
+
+How many reports the whole city gets isn't forecast, and nothing here says why a place is bad or what
+would help. Reports, not deaths.
+"""
+import collections, csv, datetime, importlib.machinery, importlib.util, math, os, sys
+
+sys.dont_write_bytecode = True
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)        # -I leaves the script's folder off the path
+from lib import crossing_events, nice, spread, wildlife_at_intersections  # noqa: E402
+
+
+def sibling(name):
+    loader = importlib.machinery.SourceFileLoader(name, os.path.join(HERE, name))
+    spec = importlib.util.spec_from_loader(name, loader)
+    mod = importlib.util.module_from_spec(spec)
+    loader.exec_module(mod)
+    return mod
+
+
+explain, shortlist = sibling("explain"), sibling("shortlist")     # explain says so if numpy is missing
+np, surroundings = explain.np, explain.surroundings
+
+FIRST, YEAR = 2013, 2027
+BACK = (2023, 2024, 2025, 2026)
+USUAL = (2022, 2023, 2024, 2025)         # how many events a year has is taken from these
+ALL = tuple(range(1, 26))                # the wards
+BRAKE = 1000                             # the one that won in tools/explain
+SURPRISE = 0.05                          # events added to a bare past
+WORTH = 1.0                              # points one forecast must gain over another
+FEWEST = 1000                            # events needed for a verdict
+PLACES = 19337                           # the intersections the plan is about
+PATIENCE = datetime.date(YEAR, 1, 25)    # until then --write waits for December
+TOP = 100
+KINDS = ("plain", "surroundings", "trees")
+PAIRS = (("plain", "bare past"), ("surroundings", "plain"), ("trees", "surroundings"))
+TREES = (
+    ("shelter", "trees seen from the air (log)", lambda r: explain.log(r["single_trees"])),
+    ("shelter", "tall trees (log)", lambda r: explain.log(r["tall_trees"])),
+    ("shelter", "thick trees (log)", lambda r: explain.log(r["thick_trees"])),
+    ("food", "trees with food (log)", lambda r: explain.log(r["food_trees"])),
+)
+OUT = ["id", "intersection", "lat", "lon", "ward", "road_class", "past", *KINDS]
+
+City = collections.namedtuple("City", "P with_trees events share last names")
+Wards = collections.namedtuple("Wards", "ward")
+
+
+def towards(P, past, expected):
+    """Each place's own past, pulled towards what is expected there: the more, the less the places of its road class
+    differ from what is expected by more than chance. Expecting the average of the class gives explain.pulled."""
+    out = np.full(len(past), np.nan)
+    for k in range(len(explain.CLASSES)):
+        at = P.kind == k
+        x, s = past[at], expected[at]
+        if len(x) < 2 or x.sum() <= 0:
+            out[at] = 1e-6
+            continue
+        extra = max(((x - s) ** 2).sum() / (len(x) - 1) - s.mean(), 1e-9)      # what chance doesn't explain
+        firm = (s * s).mean() / extra
+        out[at] = s * (firm + x) / (firm + s)
+    return out
+
+
+def average(P, past):
+    """The average past of each place's road class."""
+    out = np.zeros(len(past))
+    for k in range(len(explain.CLASSES)):
+        at = P.kind == k
+        if at.any():
+            out[at] = past[at].mean()
+    return out
+
+
+def model(P, past):
+    """What the model expects at each place, having learned from the other wards."""
+    everything = np.ones(len(P.label), dtype=bool)
+    return explain.across(P, past, ALL, explain.by_regression, [everything], [BRAKE], spread)[0, 0]
+
+
+def forecasts(city, past):
+    P = city.P
+    return {"plain": towards(P, past, average(P, past)), "surroundings": towards(P, past, model(P, past)),
+            "trees": towards(P, past, model(city.with_trees, past))}
+
+
+def before(city, year):
+    return sum(city.events[y] for y in range(FIRST, year))
+
+
+def draws(boot):
+    return np.random.default_rng(20270101).integers(0, len(ALL), (boot, len(ALL)))
+
+
+def compare(score, a, b, drawn):
+    """(points a gets more than b, low, high, what the rule says about a)"""
+    gain = score.points(a) - score.points(b)
+    low, high = explain.middle(score.points(a, drawn) - score.points(b, drawn))
+    says = "better" if gain >= WORTH and low > 0 else "worse" if gain <= -WORTH and high < 0 else "can't tell"
+    return gain, low, high, says
+
+
+def at_the_top(forecast, later):
+    """What part of the later events fell on the TOP places the forecast ranks highest."""
+    return later[np.argsort(-forecast, kind="stable")[:TOP]].sum() / later.sum()
+
+
+def events_in(at, where, years):
+    """({year: events at each place}, what part of an event counts at each place, on average)"""
+    events = {y: np.zeros(len(where)) for y in years}
+    share = np.ones(len(where))
+    for ident, got in at.items():
+        got = [(t.year, part) for t, part in got if t.year in events]
+        if got:
+            share[where[ident]] = sum(x * x for _, x in got) / sum(x for _, x in got)
+        for y, part in got:
+            events[y][where[ident]] += part
+    return events, share
+
+
+def today():
+    return datetime.date.today()
+
+
+def newest(data):
+    """The day of the last report of any kind, as text."""
+    with open(os.path.join(data, "dead_animals.csv"), newline="", encoding="utf-8") as fh:
+        return max((r["created"][:10] for r in csv.DictReader(fh)), default="")
+
+
+def reported(data, ids, years):
+    """(events, share, date of the last report at any intersection, names) at these places. How an event is shared
+    depends on the map and not on the year, so the share is taken from all the years given."""
+    where = {i: n for n, i in enumerate(ids)}
+    with open(os.path.join(data, "places.csv"), newline="", encoding="utf-8") as fh:
+        pairs = {(r["street_a"], r["street_b"]): r for r in csv.DictReader(fh)}
+    reports = wildlife_at_intersections(os.path.join(data, "dead_animals.csv"), FIRST)
+    if not reports:
+        raise ValueError("dead_animals.csv has no reports at intersections")
+    last = max(t for _, t in reports)
+    reports = [(pair, t) for pair, t in reports if t.year <= max(years)]       # later ones may name streets that are new
+    at, _ = crossing_events(reports, pairs, explain.DAYS, set(where))
+    names = {i: " / ".join(nice(n) for n in pair) for i, pair in shortlist.names_for(reports, pairs, set(where)).items()}
+    return *events_in(at, where, years), last, names
+
+
+def read(data):
+    rows = surroundings.table(os.path.join(data, "surroundings.csv"), surroundings.OUT)
+    if not rows:
+        raise ValueError("surroundings.csv is empty")
+    P = explain.Places(rows)
+    empty = [w for w in ALL if not (P.ward == w).any()]
+    if empty or not np.isin(P.ward, ALL).all():
+        raise ValueError("surroundings.csv doesn't have intersections in each of the 25 wards, and only there")
+    return City(P, explain.Places(rows, explain.PREDICTORS + TREES), *reported(data, P.ids, range(FIRST, YEAR)))
+
+
+def show(scores, score, later, drawn):
+    """Print how forecasts did against the later events. scores: {name: forecast}, the bare past among them."""
+    print(f"  {'forecast':16s} points   95% interval    of the events on its top {TOP}")
+    for name, f in scores.items():
+        low, high = explain.middle(score.points(f, drawn))
+        print(f"  {name:16s} {score.points(f):6.1f}   {low:.1f} to {high:.1f}   {at_the_top(f, later):8.1%}")
+    for a, b in PAIRS:
+        gain, low, high, says = compare(score, scores[a], scores[b], drawn)
+        print(f"  {a} against {b}: {gain:+.1f} ({low:+.1f} to {high:+.1f})   {says}")
+
+
+def trial(city, years, boot):
+    """Can one year tell? Made-up years in which one of the three is exactly right."""
+    made = forecasts(city, before(city, YEAR))
+    usual = np.mean([city.events[y].sum() for y in USUAL])
+    scores, drawn = {"bare past": before(city, YEAR) + SURPRISE, **made}, draws(boot)
+
+    def one(job):
+        k, n = job
+        right = made[KINDS[k]]
+        later = np.random.default_rng([YEAR, k, n]).poisson(right / right.sum() * usual).astype(float)
+        score = explain.Score(city.P, None, later, None, ALL, own=made["plain"])
+        return [compare(score, scores[a], scores[b], drawn) for a, b in PAIRS]
+    got = spread(one, [(k, n) for k in range(len(KINDS)) for n in range(years)])
+    print(f"Can one year tell them apart? {years} made-up years for each line, with about {usual:.0f} events each")
+    print(f"\n  {'what is exactly right':22s} {'is this one better?':30s} {'better':>7s} {'cannot tell':>12s} {'worse':>7s}   points more, on average")
+    for k, right in enumerate(KINDS):
+        for p, (a, b) in enumerate(PAIRS):
+            said = [r[p] for r in got[k * years:(k + 1) * years]]
+            part = [sum(s[3] == w for s in said) / years for w in ("better", "can't tell", "worse")]
+            print(f"  {right:22s} {a + ' against ' + b:30s} {part[0]:7.0%} {part[1]:12.0%} {part[2]:7.0%}   {np.mean([s[0] for s in said]):+.1f}")
+
+
+def look_back(city, boot):
+    print("A look back. A hint and no test: these years have been looked at many times")
+    for year in BACK:
+        later = city.events[year]
+        past = before(city, year)
+        made = forecasts(city, past)
+        score = explain.Score(city.P, None, later, None, ALL, city.share, own=made["plain"])
+        until = f", up to {city.last:%B %d}" if city.last.year == year else ""
+        print(f"\n{year}{until}, from {FIRST} to {year - 1} ({later.sum():.0f} events)")
+        show({"bare past": past + SURPRISE, **made}, score, later, draws(boot))
+
+
+def refusal(city, latest, without_december):
+    """Why the forecasts can't be written now, or None."""
+    if latest >= f"{YEAR}-01-01":
+        return f"the data has reports from {YEAR} already: too late for a forecast"
+    if len(city.P.ids) != PLACES:
+        return f"surroundings.csv has {len(city.P.ids)} intersections, and the plan is about {PLACES}"
+    if city.last >= datetime.datetime(YEAR - 1, 12, 15):
+        return None
+    if city.last < datetime.datetime(YEAR - 1, 11, 15):
+        return f"the last report is of {city.last:%Y-%m-%d}: more than December is missing. Run tools/fetch and tools/extract again"
+    if not without_december or today() < PATIENCE:
+        return (f"the last report is of {city.last:%Y-%m-%d}: run tools/fetch and tools/extract again. If December still isn't there "
+                f"from {PATIENCE} on, use --without-december")
+    return None
+
+
+def write(city, data, path):
+    past = before(city, YEAR)
+    made = forecasts(city, past)
+    usual = np.mean([city.events[y].sum() for y in USUAL])
+    made = {name: f / f.sum() * usual for name, f in made.items()}
+    with open(os.path.join(data, "crossings.csv"), newline="", encoding="utf-8") as fh:
+        where = {r["id"]: (r["lat"], r["lon"]) for r in csv.DictReader(fh)}
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path + ".part", "w", newline="", encoding="utf-8") as fh:
+        w = csv.writer(fh)
+        w.writerow(OUT)
+        for n, ident in enumerate(city.P.ids):
+            w.writerow([ident, city.names.get(ident, ""), *where[ident], city.P.ward[n], explain.CLASSES[city.P.kind[n]],
+                        f"{past[n]:.6g}", *(f"{made[name][n]:.5g}" for name in KINDS)])
+    os.replace(path + ".part", path)
+    print(f"Three forecasts for {YEAR} at {len(past)} intersections, from the {past.sum():.0f} events of {FIRST} to {city.last:%Y-%m-%d}.")
+    print(f"In events a year, if the whole city has {usual:.0f} of them, the average of {USUAL[0]} to {USUAL[-1]}. That number isn't part of the forecast.\n")
+    print(f"  {'':3s} {'past':>5s} " + " ".join(f"{k:>12s}" for k in KINDS) + "   the 25 highest by the plain forecast")
+    for n, i in enumerate(np.argsort(-made["plain"], kind="stable")[:25], 1):
+        print(f"  {n:3d} {past[i]:5.0f} " + " ".join(f"{made[k][i]:12.1f}" for k in KINDS) + f"   {city.names.get(city.P.ids[i], '')}")
+    tops = {k: set(np.argsort(-made[k], kind="stable")[:TOP]) for k in KINDS}
+    print(f"\nOf the {TOP} highest places, plain and surroundings share {len(tops['plain'] & tops['surroundings'])}, "
+          f"surroundings and trees {len(tops['surroundings'] & tops['trees'])}")
+    print("wrote", path)
+
+
+def score_it(data, path, boot):
+    rows = surroundings.table(path, OUT)
+    numbers = {c: np.array([float(r[c]) for r in rows]) for c in ("ward", "past", *KINDS)}
+    if not all(np.isfinite(v).all() for v in numbers.values()) or any((numbers[k] <= 0).any() for k in KINDS):
+        raise ValueError(f"{path} isn't the forecast as it was written")
+    if len(rows) != PLACES or len({r["id"] for r in rows}) != PLACES:
+        raise ValueError(f"{path} doesn't have the {PLACES} intersections it was written with")
+    events, share, last, _ = reported(data, [r["id"] for r in rows], range(FIRST, YEAR + 1))
+    if last < datetime.datetime(YEAR, 12, 28) and newest(data) < f"{YEAR + 1}-01-01":
+        print(f"{YEAR} isn't over in this data: its last report at an intersection is of {last:%Y-%m-%d}. Not scored", file=sys.stderr)
+        return 1
+    with open(os.path.join(data, "crossings.csv"), newline="", encoding="utf-8") as fh:
+        gone = {r["id"] for r in rows} - {r["id"] for r in csv.DictReader(fh)}
+    if gone:
+        print(f"{len(gone)} of the intersections aren't in the City's file any more, so events there can't be found")
+    later = events[YEAR]
+    months = {t.month for (_, t) in wildlife_at_intersections(os.path.join(data, "dead_animals.csv"), YEAR, YEAR)}
+    missing = [m for m in range(1, 13) if m not in months]
+    if missing:
+        print(f"No reports at all in month {', '.join(map(str, missing))}: the others are scored")
+    print(f"{later.sum():.0f} events in {YEAR} at the {len(rows)} intersections")
+    if round(later.sum(), 6) < FEWEST:      # halves and thirds don't add up exactly
+        print(f"Fewer than {FEWEST}: no verdict")
+        return 0
+    score = explain.Score(Wards(numbers["ward"].astype(int)), None, later, None, ALL, share, own=numbers["plain"])
+    show({"bare past": numbers["past"] + SURPRISE, **{k: numbers[k] for k in KINDS}}, score, later, draws(boot))
+    return 0
+
+
+def main(argv):
+    opts, args, data, does, without = {"--years": 200, "--boot": 2000}, argv[1:], None, None, False
+    while args:
+        a = args.pop(0)
+        if a in ("--back", "--write", "--score") and does is None:
+            does = a
+        elif a == "--without-december":
+            without = True
+        elif a in opts:
+            try:
+                opts[a] = int(args.pop(0))
+            except (IndexError, ValueError):
+                print(f"{a} needs a number", file=sys.stderr)
+                return 1
+        elif data is None and not a.startswith("-"):
+            data = a
+        else:
+            print(__doc__, file=sys.stderr)
+            return 1
+    if not (1 <= opts["--years"] <= 10_000 and 100 <= opts["--boot"] <= 100_000) or (without and does != "--write"):
+        print("--years between 1 and 10000, --boot between 100 and 100000, --without-december only with --write", file=sys.stderr)
+        return 1
+    if data is None:
+        data = os.path.join(HERE, "..", "data")
+    path = os.path.join(data, "..", "forecast", f"{YEAR}.csv")
+    try:
+        if does == "--score":
+            return score_it(data, path, opts["--boot"])
+        if does == "--write" and os.path.exists(path):
+            print(f"{path} is there already. A forecast is made once", file=sys.stderr)
+            return 1
+        city = read(data)
+        if does == "--write":
+            no = refusal(city, newest(data), without)
+            if no:
+                print(no, file=sys.stderr)
+                return 1
+            write(city, data, path)
+        elif does == "--back":
+            look_back(city, opts["--boot"])
+        else:
+            trial(city, opts["--years"], opts["--boot"])
+    except (OSError, ValueError, KeyError, csv.Error) as e:
+        print(f"could not make or score the forecasts: {e} (run tools/surroundings first, and the tools it names)", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

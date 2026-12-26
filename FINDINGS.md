@@ -1364,3 +1364,25 @@ intersection, before the end of January. If December is still missing on January
 
 Sources: raccoon, [Fire Effects Information System, US Forest Service](https://research.fs.usda.gov/feis/species-reviews/prlo);
 den trees, [Smith and Endres 2012](https://research.fs.usda.gov/treesearch/41965) (we have read only a summary of it).
+
+## 2026-12-26: the forecasts have their tool, and the trees are counted
+
+`tools/surroundings` now counts the trees, and `tools/forecast` carries out the plan above. This was written before the look
+back was run. So far only its trial has been started, with four made-up years to see that it works.
+
+**The trees.** In the middle case an intersection has 405 single trees within 250 m that can be told apart from the
+air, 19 of them 20 m or taller. The City looks after 16 with a thick trunk there, and 40 that bear food. Counted again in another way at 40
+random intersections, no number was off by more than 2. Everything measured before is unchanged, and so is
+the answer of `tools/explain` for the twenty wards.
+
+**What the plan left open:**
+- **The bare past** is a place's number of events so far, plus 0.05. Without that, a single event at a place that never had
+  one would make the bare average infinitely wrong, and it would lose for a silly reason.
+- **"Only chance is left"** takes the plain forecast for the true rates, as before. Where carriageways share events, how
+  much of an event each one gets is taken from all the years, because it depends on the map and not on the year.
+- **A forecast is made once.** The tool refuses to write it again, or once the City's file has a report
+  from 2027, or before January 25 if December is missing.
+- **2027 is over** when the file reaches into its last days, or into 2028.
+
+Both reviewers found the same mistake before this was published: the scoring would have worked out from 2027 alone how carriageways
+share events. It is fixed, and there is a test for it.
