@@ -1,0 +1,346 @@
+#!/usr/bin/env python3
+"""At which corners are far more dead animals reported than one would expect there, and at which far fewer?
+
+Usage: python3 -I tools/odd [--reveal] [--cities N] [--boot N] [data_dir]
+       (defaults: 20 invented cities of each kind, 2000 resamples, data)
+Reads  data/surroundings.csv (tools/surroundings), data/dead_animals.csv (tools/extract), data/places.csv and
+       data/crossings.csv (tools/places), and data/raw/centreline.csv and intersections.csv
+Writes data/odd.csv, only with --reveal
+Needs  numpy, as tools/explain does
+
+This follows the plan of 2026-12-26 in FINDINGS.md ("the odd places"), written before any corner was looked at.
+
+WHAT IS EXPECTED at a corner comes from the model of tools/explain, told also how long a piece of road the corner speaks for
+(tools/recheck). For each ward it learns from the other twenty-four, without the places within 300 m of it, so no corner has a say in
+what is expected of it. Then each ward is brought to its own total.
+
+A CORNER IS ODD if all three hold:
+  - we are 95% sure that its true rate is at least 1.5 times what is expected, or at most half of it. Corners differ more than chance
+    allows; how much more is worked out for each road class, and the corner's number is pulled towards the expected one accordingly
+  - together with all corners within 250 m it has at least 1.25 times what is expected, or at most 0.8 times. People name one
+    corner and not the one beside it
+  - from 2022 to 2026 alone it has more than expected, or fewer
+
+THE LISTS: at most 25 of each kind, ranked by the number of events a year above or below what is expected, after the pull. A corner within
+250 m of one already on the list goes with that one.
+
+THE CHECK. The choice is made from the odd years alone and tried on the even ones, and the other way round, with everything learned again
+and without the last of the three conditions. In the years that had no part in choosing them, corners with far more must have at least 1.5 times
+what is expected, with a 95% interval above 1 (wards drawn again), those with far fewer at most two thirds, with an interval below 1. If
+not, that list isn't shown.
+
+  (no option)  tries it on invented cities: how many corners get on a list by mistake, and how many that belong there are found
+  --reveal     the check, and the lists
+
+The lists are lists of questions. Nothing here says why a corner is odd; one person who reports every animal looks just like a bad corner.
+A corner that isn't on them can be just as bad, if that is to be expected there: see tools/shortlist. Reports, not deaths.
+"""
+import collections, csv, importlib.machinery, importlib.util, math, os, sys
+
+sys.dont_write_bytecode = True
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)        # -I leaves the script's folder off the path
+from lib import crossing_events, nice, spread, wildlife_at_intersections  # noqa: E402
+
+
+def sibling(name):
+    loader = importlib.machinery.SourceFileLoader(name, os.path.join(HERE, name))
+    spec = importlib.util.spec_from_loader(name, loader)
+    mod = importlib.util.module_from_spec(spec)
+    loader.exec_module(mod)
+    return mod
+
+
+forecast, recheck = sibling("forecast"), sibling("recheck")     # tools/explain says so if numpy is missing
+explain, shortlist, surroundings = forecast.explain, forecast.shortlist, forecast.surroundings
+np, ravines = explain.np, surroundings.ravines
+
+WARDS = forecast.ALL
+YEARS = tuple(range(recheck.FIRST, recheck.LAST.year + 1))
+RECENT = tuple(range(2022, recheck.LAST.year + 1))
+LONG = 13.75                             # years from January 2013 to November 2026, without November and December 2021, which are missing
+MORE, FEWER = 1.5, 0.5                   # times what is expected
+AROUND_MORE, AROUND_FEWER = 1.25, 0.8    # the same for a corner and its neighbours together
+REACH = 250.0                            # metres: how far away a neighbour can be
+SURE = 0.95
+FIRMEST = 10_000.0                       # pulls all the way, as good as
+TOP = 25
+HOLDS_MORE, HOLDS_FEWER = 1.5, 2 / 3     # in the years that had no part in choosing
+PLANTED, STRONG, WEAK, MANY = 40, 3.0, 0.2, 8     # in the invented cities
+LENGTH = (("road", "length of road (log)", lambda r: explain.log(r["length"])),)
+OUT = ["kind", "rank", "id", "with", "intersection", "lat", "lon", "ward", "road_class", "events", "expected", "times", "extra_a_year", "events_2022_2026",
+       "expected_2022_2026", "years_with_events", "ravine_m", "passage_m", "road_m"]
+
+City = collections.namedtuple("City", "P events near rows")
+Odd = collections.namedtuple("Odd", "more fewer extra expected")
+
+
+class Near:
+    """For each place, the places within REACH of it, itself among them."""
+
+    def __init__(self, points):
+        cells = collections.defaultdict(list)
+        for n, (x, y) in enumerate(points):
+            cells[int(x // REACH), int(y // REACH)].append(n)
+        self.of = []
+        for x, y in points:
+            i, j = int(x // REACH), int(y // REACH)
+            self.of.append([n for a in (i - 1, i, i + 1) for b in (j - 1, j, j + 1) for n in cells.get((a, b), ())
+                            if math.dist((x, y), points[n]) <= REACH])
+        self.flat = np.array([n for got in self.of for n in got])
+        self.start = np.cumsum([0] + [len(got) for got in self.of[:-1]])
+
+    def total(self, values):
+        return np.add.reduceat(values[self.flat], self.start)
+
+
+def by_ward(P, values):
+    return np.bincount(P.ward - 1, values, len(WARDS))
+
+
+def to_total(P, expected, events):
+    """expected, with each ward brought to the total of these events."""
+    return expected * (by_ward(P, events) / np.maximum(by_ward(P, expected), 1e-12))[P.ward - 1]
+
+
+def expect(P, events, run=spread):
+    everything = np.ones(len(P.label), dtype=bool)
+    got = explain.across(P, events, WARDS, explain.by_regression, [everything], [forecast.BRAKE], run)[0, 0]
+    return np.maximum(to_total(P, got, events), 1e-9)
+
+
+def firmness(P, events, expected):
+    """How firmly to pull, for each place: the less the places of its road class differ from what is expected by more than chance, the more."""
+    out = np.ones(len(events))
+    for k in range(len(explain.CLASSES)):
+        at = P.kind == k
+        x, s = events[at], expected[at]
+        if len(x) > 1:
+            extra = max(((x - s) ** 2).sum() / (len(x) - 1) - s.mean(), 1e-9)      # what chance doesn't explain
+            out[at] = min((s * s).mean() / extra, FIRMEST)
+    return out
+
+
+def above(shape, x):
+    """The chance that a gamma distribution with this shape and scale 1 gives more than x: the incomplete gamma function, by its series
+    where x is small and by its continued fraction where it is large."""
+    shape, x = np.broadcast_arrays(np.asarray(shape, dtype=float), np.asarray(x, dtype=float))
+    front = np.exp(shape * np.log(x) - x - np.array([math.lgamma(a) for a in shape]))
+    out, low = np.empty(len(shape)), x < shape + 1
+    a, v = shape[low], x[low]
+    term = 1 / a
+    total, n = term.copy(), 0
+    while (term > 1e-14 * total).any():
+        n += 1
+        term = term * v / (a + n)
+        total += term
+    out[low] = 1 - front[low] * total
+    a, v = shape[~low], x[~low]
+    b = v + 1 - a
+    c, d = np.full(len(a), 1e300), 1 / b
+    h, change, n = d.copy(), np.full(len(a), 2.0), 0
+    while (np.abs(change - 1) > 1e-14).any() and n < 10_000:
+        n += 1
+        b = b + 2
+        d, c = -n * (n - a) * d + b, b - n * (n - a) / c
+        d = 1 / np.where(np.abs(d) < 1e-300, 1e-300, d)
+        change = c * d
+        h = h * change
+    out[~low] = front[~low] * h
+    return np.clip(out, 0, 1)
+
+
+def judge(city, events, recent=None, run=spread):
+    """Which corners are odd, going by these events, and by how many events in all. recent: the events that the last condition looks at."""
+    P = city.P
+    s = expect(P, events, run)
+    firm = firmness(P, events, s)
+    shape, rate = firm + events, firm + s            # what we know of a corner's true rate, as a multiple of the expected one
+    around = city.near.total(events) / city.near.total(s)
+    more = (above(shape, MORE * rate) >= SURE) & (around >= AROUND_MORE)
+    fewer = (above(shape, FEWER * rate) <= 1 - SURE) & (around <= AROUND_FEWER)
+    if recent is not None:
+        now = to_total(P, s, recent)
+        more, fewer = more & (recent > now), fewer & (recent < now)
+    return Odd(more, fewer, (shape / rate - 1) * s, s)
+
+
+def listed(city, which, extra):
+    """[(corner, [corners that go with it])], the largest difference first, at most TOP."""
+    out, taken = [], {}
+    for n in sorted(np.flatnonzero(which).tolist(), key=lambda n: (-abs(round(extra[n], 6)), city.P.ids[n])):
+        close = [m for m in city.near.of[n] if m in taken]
+        if close:
+            first = min(taken[m] for m in close)
+            out[first][1].append(n)                 # it doesn't bring in others of its own: a list entry stays one place
+        elif len(out) < TOP:
+            taken[n] = len(out)
+            out.append((n, []))
+    return out
+
+
+def total(city, years):
+    return sum(city.events[y] for y in years)
+
+
+def check(city, boot, run=spread):
+    """{"more" or "fewer": (times what is expected, low, high, how many corners, does it hold)} in the years not used for choosing."""
+    P, sums = city.P, {"more": np.zeros((2, len(WARDS))), "fewer": np.zeros((2, len(WARDS)))}
+    corners = collections.Counter()
+    halves = [total(city, [y for y in YEARS if y % 2 == odd]) for odd in (1, 0)]
+    for chosen_by, tried_on in (halves, halves[::-1]):
+        got = judge(city, chosen_by, run=run)
+        later = to_total(P, got.expected, tried_on)
+        for name, which in (("more", got.more), ("fewer", got.fewer)):
+            at = np.zeros(len(P.ids))
+            at[[n for n, _ in listed(city, which, got.extra)]] = 1
+            corners[name] += int(at.sum())
+            sums[name] += [by_ward(P, at * tried_on), by_ward(P, at * later)]
+    times, out = recheck.weights(boot), {}
+    for name, (seen, expected) in sums.items():
+        if expected.sum() <= 0:
+            out[name] = (math.nan, math.nan, math.nan, 0, False)
+            continue
+        ratio = seen.sum() / expected.sum()
+        drawn = times @ expected
+        low, high = explain.middle(np.where(drawn > 0, times @ seen / np.where(drawn > 0, drawn, 1), np.nan))
+        holds = ratio >= HOLDS_MORE and low > 1 if name == "more" else ratio <= HOLDS_FEWER and high < 1
+        out[name] = (float(ratio), float(low), float(high), corners[name], bool(holds))
+    return out
+
+
+def read(data):
+    csv.field_size_limit(64 * 1024 * 1024)
+    rows = surroundings.table(os.path.join(data, "surroundings.csv"), surroundings.OUT)
+    where = {r["id"]: n for n, r in enumerate(rows)}
+    lengths = recheck.road_lengths(surroundings.table(os.path.join(data, "raw", "centreline.csv"), recheck.CENTRELINE), {r["id"]: r["road_class"] for r in rows})
+    at = {r["id"]: (float(r["lat"]), float(r["lon"])) for r in surroundings.table(os.path.join(data, "crossings.csv"), ["id", "lat", "lon"]) if r["id"] in where}
+    if not rows or set(at) != set(where):
+        raise ValueError("surroundings.csv is empty, or names intersections that crossings.csv lacks")
+    with open(os.path.join(data, "places.csv"), newline="", encoding="utf-8") as fh:
+        pairs = {(r["street_a"], r["street_b"]): r for r in csv.DictReader(fh)}
+    reports = [(pair, t) for pair, t in wildlife_at_intersections(os.path.join(data, "dead_animals.csv"), YEARS[0], YEARS[-1]) if t.date() <= recheck.LAST]
+    events, _ = forecast.events_in(crossing_events(reports, pairs, explain.DAYS, set(where))[0], where, YEARS)
+    names = {i: " / ".join(nice(n) for n in pair) for i, pair in shortlist.names_for(reports, pairs, set(where)).items()}
+    for r in surroundings.table(os.path.join(data, "raw", "intersections.csv"), ["INTERSECTION_ID", "INTERSECTION_DESC"]):
+        if r["INTERSECTION_ID"] in where:
+            names.setdefault(r["INTERSECTION_ID"], r["INTERSECTION_DESC"])          # nobody ever reported anything there
+    for r in rows:
+        r.update(length=str(lengths.get(r["id"], "")), name=names.get(r["id"], ""), at=at[r["id"]])
+    P = explain.Places([{k: v for k, v in r.items() if k not in ("name", "at")} for r in rows], explain.PREDICTORS + LENGTH)
+    if not np.isin(P.ward, WARDS).all() or (by_ward(P, sum(events.values())) <= 0).any():
+        raise ValueError("a place lies in no ward, or a ward has no events")
+    return City(P, events, Near([ravines.xy(*r["at"]) for r in rows]), rows)
+
+
+# The method tried where the truth is known
+
+def invent(city, expected, firm, planted, rng):
+    """(a city with made-up events, the true rate of each corner as a multiple of the expected one, which were planted: 1 far more, -1 far fewer).
+    Without planted ones there is nothing but chance."""
+    n, sign = len(expected), np.zeros(len(expected), dtype=int)
+    truth = np.ones(n)
+    if planted:
+        truth = rng.gamma(firm, 1 / firm)
+        some = rng.choice(np.flatnonzero(city.P.kind <= 1), 2 * PLANTED, replace=False)       # on major and minor arterials
+        sign[some[:PLANTED]], sign[some[PLANTED:]] = 1, -1
+        truth[sign == 1], truth[sign == -1] = STRONG, WEAK
+    share = np.array([city.events[y].sum() for y in YEARS])
+    share = share / share.sum()
+    return city._replace(events={y: rng.poisson(expected * truth * part).astype(float) for y, part in zip(YEARS, share)}), truth, sign
+
+
+def trial(city, cities, boot):
+    real = total(city, YEARS)
+    expected = expect(city.P, real)
+    firm = firmness(city.P, real, expected)
+
+    def one(job):
+        planted, n = job
+        made, truth, sign = invent(city, expected, firm, planted, np.random.default_rng([planted, n]))
+        got = judge(made, total(made, YEARS), total(made, RECENT), explain.one_by_one)
+        more, fewer = (np.array([m for m, _ in listed(made, which, got.extra)], dtype=int) for which in (got.more, got.fewer))
+        held = check(made, boot, explain.one_by_one)
+        big = expected >= MANY
+        return [len(more), (truth[more] < MORE).sum(), len(fewer), (truth[fewer] > FEWER).sum(), held["more"][4], held["fewer"][4],
+                got.more[sign == 1].sum(), got.more[big & (sign == 1)].sum(), (big & (sign == 1)).sum(),
+                got.fewer[sign == -1].sum(), got.fewer[big & (sign == -1)].sum(), (big & (sign == -1)).sum()]
+    got = np.array(spread(one, [(p, n) for p in (0, 1) for n in range(cities)]), dtype=float).reshape(2, cities, -1)
+    print(f"Invented cities, {cities} of each kind, on average:")
+    for name, g in zip(("nothing but chance", f"corners differ as they do here, {PLANTED} have {STRONG:g} times and {PLANTED} {WEAK:g} times what is expected"), got):
+        m = g.mean(0)
+        print(f"\n  {name}")
+        print(f"    on the list of far more:  {m[0]:4.1f}, of them wrongly {m[1]:.1f}      the check says it holds in {100 * m[4]:.0f}%")
+        print(f"    on the list of far fewer: {m[2]:4.1f}, of them wrongly {m[3]:.1f}      the check says it holds in {100 * m[5]:.0f}%")
+    print("    planted ones that count as odd, and among those with at least "
+          f"{MANY} events expected: far more {m[6]:.1f} of {PLANTED}, {m[7]:.1f} of {m[8]:.1f}; far fewer {m[9]:.1f} of {PLANTED}, {m[10]:.1f} of {m[11]:.1f}")
+
+
+# The answer
+
+def reveal(city, boot, path):
+    P, real, recent = city.P, total(city, YEARS), total(city, RECENT)
+    held = check(city, boot)
+    print("Chosen from half of the years, tried on the other half:")
+    for name, (ratio, low, high, n, holds) in held.items():
+        print(f"  far {name:6s} {n:3d} corners   {ratio:.2f} times what is expected ({low:.2f} to {high:.2f})   {'it holds' if holds else 'IT DOES NOT HOLD: no list'}")
+    got = judge(city, real, recent)
+    now = to_total(P, got.expected, recent)
+    years = sum((city.events[y] > 0).astype(int) for y in YEARS)
+    out = []
+    for name, which in (("more", got.more), ("fewer", got.fewer)):
+        if not held[name][4]:
+            continue
+        chosen = listed(city, which, got.extra)
+        print(f"\nFAR {name.upper()} than expected: {which.sum()} corners, {len(chosen)} places on the list")
+        print(f"  {'':3s} {'':44s} {'ward':>4s} {'events':>6s} {'expected':>8s} {'a year':>7s}   {'since 2022':>12s}  {'ravine':>6s} {'road':>5s}")
+        for rank, (n, others) in enumerate(chosen, 1):
+            r = city.rows[n]
+            print(f"  {rank:2d}. {r['name'][:44]:44s} {r['ward']:>4s} {real[n]:6.1f} {got.expected[n]:8.1f} {got.extra[n] / LONG:+7.1f}   {recent[n]:5.1f} : {now[n]:4.1f}  "
+                  f"{float(r['ravine_m']):4.0f} m {float(r['length'] or 'nan'):3.0f} m" + (f"   (+{len(others)} beside it)" if others else ""))
+            out.append([name, rank, r["id"], " ".join(P.ids[m] for m in others), r["name"], *r["at"], r["ward"], r["road_class"], f"{real[n]:.6g}", f"{got.expected[n]:.2f}",
+                        f"{real[n] / got.expected[n]:.2f}", f"{got.extra[n] / LONG:.2f}", f"{recent[n]:.6g}", f"{now[n]:.2f}", years[n], r["ravine_m"], r["passage_m"], r["length"]])
+    with open(path + ".part", "w", newline="", encoding="utf-8") as fh:
+        csv.writer(fh).writerows([OUT, *out])
+    os.replace(path + ".part", path)
+    print("\nwrote", path)
+
+
+def main(argv):
+    opts, args, data, answer = {"--cities": 20, "--boot": 2000}, argv[1:], None, False
+    while args:
+        a = args.pop(0)
+        if a == "--reveal":
+            answer = True
+        elif a in opts:
+            try:
+                opts[a] = int(args.pop(0))
+            except (IndexError, ValueError):
+                print(f"{a} needs a number", file=sys.stderr)
+                return 1
+        elif data is None and not a.startswith("-"):
+            data = a
+        else:
+            print(__doc__, file=sys.stderr)
+            return 1
+    if not (1 <= opts["--cities"] <= 10_000 and 100 <= opts["--boot"] <= 100_000):
+        print("--cities between 1 and 10000, --boot between 100 and 100000", file=sys.stderr)
+        return 1
+    if data is None:
+        data = os.path.join(HERE, "..", "data")
+    try:
+        city = read(data)
+    except (OSError, ValueError, KeyError, IndexError, TypeError, csv.Error) as e:
+        print(f"could not read the inputs: {e!r} (run tools/surroundings first, and the tools it names)", file=sys.stderr)
+        return 1
+    print(f"{len(city.P.ids)} intersections of streets, {total(city, YEARS).sum():.0f} events from {YEARS[0]} to {recheck.LAST:%B %Y}\n")
+    if answer:
+        reveal(city, opts["--boot"], os.path.join(data, "odd.csv"))
+    else:
+        trial(city, opts["--cities"], opts["--boot"])
+        print("\nThe answer is hidden (--reveal shows it)")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

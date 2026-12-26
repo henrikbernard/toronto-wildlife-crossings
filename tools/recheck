@@ -68,6 +68,7 @@ HALF = 1.23                              # 1.23 times 1.23 is 1.52
 PLAIN = re.compile(r"signal|\bsigns?\b|\bpxo\b|crossover|marking|\bpot ?hole|\bsand|\bsalt|\bsnow|\bic[ey]\b|plough|winter", re.I)
 VALLEY = re.compile(r"bridge|expressway", re.I)
 EFFECTS = (1.0, 1.23, 1.52)              # of a ravine, in the invented cities
+CENTRELINE = ["CENTRELINE_ID", "FROM_INTERSECTION_ID", "TO_INTERSECTION_ID", "FEATURE_CODE_DESC", "geometry"]
 
 City = collections.namedtuple("City", "ward hood kind metres near requests noise plain volume length events")
 
@@ -193,6 +194,13 @@ def main_streets(lines, class_of):
     return {ident: m for ident, m in out.items() if m > 0}
 
 
+def road_lengths(centreline, class_of):
+    """main_streets() for the rows of the City's street file."""
+    streets = {r["CENTRELINE_ID"]: r for r in centreline if r["FEATURE_CODE_DESC"].lower() in ROADS}
+    return main_streets([(r["FROM_INTERSECTION_ID"], r["TO_INTERSECTION_ID"], r["FEATURE_CODE_DESC"].lower(), metres_of(r["geometry"]))
+                         for r in streets.values()], class_of)
+
+
 def roughness(even, odd, kind):
     """For each road class, how many times as much as chance the requests at a place differ between even and odd years."""
     out = np.ones(len(ROADS))
@@ -219,10 +227,8 @@ def read(data):
     if not (np.isfinite(metres).all() and np.isfinite(requests).all()):
         raise ValueError("surroundings.csv has a distance or a number of requests that is no number")
 
-    centreline = surroundings.table(raw("centreline.csv"), ["CENTRELINE_ID", "FROM_INTERSECTION_ID", "TO_INTERSECTION_ID", "FEATURE_CODE_DESC", "geometry"])
-    streets = {r["CENTRELINE_ID"]: r for r in centreline if r["FEATURE_CODE_DESC"].lower() in ROADS}
-    length = column(main_streets([(r["FROM_INTERSECTION_ID"], r["TO_INTERSECTION_ID"], r["FEATURE_CODE_DESC"].lower(), metres_of(r["geometry"]))
-                                  for r in streets.values()], {r["id"]: r["road_class"] for r in rows}))
+    centreline = surroundings.table(raw("centreline.csv"), CENTRELINE)
+    length = column(road_lengths(centreline, {r["id"]: r["road_class"] for r in rows}))
 
     even, odd, plain = (collections.Counter() for _ in range(3))
     for year in surroundings.YEARS:

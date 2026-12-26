@@ -3175,6 +3175,153 @@ class Recheck(unittest.TestCase):
             self.assertIn("could not read the inputs", run(recheck, d)[2])
 
 
+class OddPlaces(unittest.TestCase):
+    """Needs numpy, like tools/explain."""
+
+    @classmethod
+    def setUpClass(cls):
+        global odd
+        Explain.setUpClass()
+        odd = load("odd")
+
+    def invented(self, per_ward=80, seed=3):
+        """25 wards of corners 200 m apart in a line, wards 2 km apart, with events that follow the number of bins."""
+        rows = Explain.rows(self, per_ward)
+        for r in rows:
+            r["length"] = "" if r["id"] == "4-4" else "120"
+            w, n = map(int, r["id"].split("-"))
+            r.update(at=(43.6, -79.6), name=r["id"], xy=(n * 200.0, w * 2000.0))
+        P = odd.explain.Places([{k: v for k, v in r.items() if k not in ("at", "name", "xy")} for r in rows], odd.explain.PREDICTORS + odd.LENGTH)
+        rng = np.random.default_rng(seed)
+        rate = np.exp(np.array([float(r["bins"]) for r in rows]) / 20) * np.where(P.kind <= 1, 1.0, 0.3)
+        return odd.City(P, {y: rng.poisson(rate).astype(float) for y in odd.YEARS}, odd.Near([r["xy"] for r in rows]), rows), rng
+
+    HOLES = Explain.HOLES
+
+    def test_neighbours(self):
+        rng = random.Random(1)
+        points = [(rng.uniform(-900, 900), rng.uniform(-900, 900)) for _ in range(300)] + [(0.0, 5000.0), (250.0, 5000.0), (500.1, 5000.0)]
+        near, values = odd.Near(points), np.arange(303.0)
+        for n, p in enumerate(points):
+            by_hand = {m for m, q in enumerate(points) if math.dist(p, q) <= 250}
+            self.assertEqual((set(near.of[n]), len(near.of[n])), (by_hand, len(by_hand)))
+            self.assertEqual(near.total(values)[n], sum(by_hand))
+        self.assertEqual([len(near.of[n]) for n in (300, 301, 302)], [2, 2, 1])
+
+    def test_how_sure(self):
+        x = np.array([0.01, 0.5, 1.9, 2.1, 7.0, 40.0, 300.0])
+        np.testing.assert_allclose(odd.above(1.0, x), np.exp(-x), rtol=1e-9)                       # these two are known exactly
+        for shape in (2, 7, 40):
+            by_hand = [sum(math.exp(k * math.log(v) - v - math.lgamma(k + 1)) for k in range(shape)) for v in x]
+            np.testing.assert_allclose(odd.above(float(shape), x), by_hand, rtol=1e-9, atol=1e-13)
+        rng = np.random.default_rng(1)
+        for shape in (0.05, 0.4, 2.5, 60.3, odd.FIRMEST):
+            drawn = rng.gamma(shape, 1, 400_000)
+            for v in np.percentile(drawn, [30, 50, 95]):
+                self.assertAlmostEqual(odd.above(np.array([shape]), v)[0], (drawn > v).mean(), delta=0.004)
+        self.assertGreater(odd.above(np.array([0.05]), 0.5 * 0.25)[0], 0.05)                       # nothing seen, hardly anything expected: not sure of anything
+
+    def test_what_is_expected(self):
+        city, _ = self.invented()
+        P, events = city.P, odd.total(city, odd.YEARS)
+        s = odd.expect(P, events)
+        np.testing.assert_allclose(odd.by_ward(P, s), odd.by_ward(P, events))                      # each ward has its own total
+        self.assertGreater(np.corrcoef(s, events)[0, 1], 0.8)
+        self.assertEqual(P.label.count("length of road (log)"), 1)
+        other = events.copy()
+        n = P.ids.index("9-5")
+        other[n] += 50                                                                           # what is reported at a corner changes nothing about how the
+        t = odd.expect(P, other)                                                                 # corners of its ward compare with each other
+        at = P.ward == 9
+        np.testing.assert_allclose(t[at] / t[at].sum(), s[at] / s[at].sum())
+        self.assertGreater(odd.firmness(P, events, s).min(), 5)                                  # nothing but chance here: a firm pull
+        self.assertLess(odd.firmness(P, events * np.where(np.arange(len(s)) % 2, 3, 0.1), s).max(), 3)
+
+    def test_which_are_odd(self):
+        city, rng = self.invented()
+        P = city.P
+        self.assertFalse(odd.judge(city, odd.total(city, odd.YEARS)).more.any())
+        rate = odd.expect(P, odd.total(city, odd.YEARS)) / len(odd.YEARS)
+        def give(times):                                                                         # {corner: how many times what is expected, by year}
+            events = {y: rng.poisson(rate).astype(float) for y in odd.YEARS}
+            for ident, by_year in times.items():
+                n = P.ids.index(ident)
+                for y in odd.YEARS:
+                    events[y][n] = np.round(rate[n] * by_year(y) + (0.5 if by_year(y) > 1 else 0))
+            return city._replace(events=events)
+        big = [i for i, k in zip(P.ids, P.kind) if k <= 1 and rate[P.ids.index(i)] > 1.5 and 2 < int(i.split("-")[1]) < 77]
+        a, b, c, d = (next(i for i in big if int(i.split("-")[0]) == w) for w in (6, 8, 10, 12))
+        made = give({a: lambda y: 5, b: lambda y: 0, c: lambda y: 9 if y < 2022 else 0, d: lambda y: 5})
+        beside = [m for m in city.near.of[P.ids.index(d)] if m != P.ids.index(d)]
+        for y in odd.YEARS:
+            for m in beside:
+                made.events[y][m] = 0                                                              # everybody names d and nobody the corners beside it
+            made.events[y][P.ids.index(d)] = np.round(rate[P.ids.index(d)] + rate[beside].sum())
+            for m in city.near.of[P.ids.index(b)]:
+                made.events[y][m] *= 0.3                                                          # around b it is quiet everywhere
+        everything = odd.judge(made, odd.total(made, odd.YEARS))
+        got = odd.judge(made, odd.total(made, odd.YEARS), odd.total(made, odd.RECENT))
+        n = [P.ids.index(i) for i in (a, b, c, d)]
+        self.assertEqual((list(everything.more[n]), list(got.more[n])), ([True, False, True, False], [True, False, False, False]))
+        self.assertTrue(got.fewer[n[1]] and not got.more[got.fewer].any())
+        self.assertTrue(got.extra[n[0]] > 0 > got.extra[n[1]])
+
+    def test_one_entry_for_one_place(self):
+        near = odd.Near([(0, 0), (200, 0), (400, 0), (5000, 0), (9000, 0)] + [(20000 + 1000 * n, 0) for n in range(30)])
+        city = odd.City(collections.namedtuple("P", "ids")([str(n) for n in range(35)]), None, near, None)
+        extra = np.array([3.0, 5.0, 4.0, -9.0, 1.0] + [0.5] * 30)
+        got = odd.listed(city, np.array([True] * 3 + [False, True] + [False] * 30), extra)
+        self.assertEqual(got, [(1, [2, 0]), (4, [])])
+        self.assertEqual(len(odd.listed(city, np.array([True] * 35), extra)), odd.TOP)
+        self.assertEqual(odd.listed(city, np.array([True] * 35), extra)[0], (3, []))              # far fewer counts as much as far more
+        self.assertEqual(odd.listed(city, np.zeros(35, dtype=bool), extra), [])
+
+    def test_the_check(self):
+        city, rng = self.invented()
+        n = [i for i, k in enumerate(city.P.kind) if k <= 1][::9]
+        lucky = {y: v.copy() for y, v in city.events.items()}
+        for y in odd.YEARS:
+            city.events[y][n] = city.events[y][n] * 6 + 3                                        # odd every year
+            if y % 2:
+                lucky[y][n] = lucky[y][n] * 6 + 3                                                 # odd in every second year only
+        ratio, low, high, corners, holds = odd.check(city, 300)["more"]
+        self.assertTrue(holds and ratio > 3 and corners == 2 * odd.TOP and low < ratio < high)
+        ratio, low, high, corners, holds = odd.check(city._replace(events=lucky), 300)["more"]
+        self.assertTrue(not holds and ratio < 1.3 and corners == odd.TOP)
+        self.assertEqual(odd.check(self.invented()[0], 300)["fewer"][3:], (0, False))
+
+    def test_hidden_until_asked(self):
+        city, _ = self.invented()
+        n = [i for i, k in enumerate(city.P.kind) if k <= 1][::9]
+        for y in odd.YEARS:
+            city.events[y][n] = city.events[y][n] * 6 + 3
+        was, odd.read, shown, odd.reveal = odd.read, lambda data: city, odd.reveal, lambda *a: self.fail("the answer was shown")
+        try:
+            with tempfile.TemporaryDirectory() as d:
+                code, out, err = run(odd, "--cities", "1", "--boot", "100", d)
+                self.assertEqual((code, err, os.listdir(d)), (0, "", []))
+                self.assertIn("The answer is hidden", out)
+                odd.reveal = shown
+                code, out, err = run(odd, "--reveal", "--boot", "100", d)
+                self.assertEqual((code, err), (0, ""))
+                self.assertIn("FAR MORE than expected", out)
+                with open(os.path.join(d, "odd.csv"), newline="", encoding="utf-8") as fh:
+                    rows = list(csv.DictReader(fh))
+                self.assertEqual((sum(r["kind"] == "more" for r in rows), rows[0]["kind"], rows[0]["rank"]), (odd.TOP, "more", "1"))
+                self.assertGreater(float(rows[0]["times"]), 1.5)
+                city, _ = self.invented()                                                        # nothing odd in this one
+                code, out, err = run(odd, "--reveal", "--boot", "100", d)
+                self.assertEqual((code, out.count("IT DOES NOT HOLD: no list"), out.count("than expected:")), (0, 2, 0))
+                with open(os.path.join(d, "odd.csv"), newline="", encoding="utf-8") as fh:
+                    self.assertEqual(len(list(csv.reader(fh))), 1)
+        finally:
+            odd.read, odd.reveal = was, shown
+        for wrong in (["--cities"], ["--cities", "0"], ["--boot", "x"], ["--open"]):
+            self.assertEqual(run(odd, *wrong)[0], 1)
+        with tempfile.TemporaryDirectory() as d:
+            self.assertIn("could not read the inputs", run(odd, d)[2])
+
+
 class Fetch(unittest.TestCase):
     def test_records_from_a_stream(self):
         items = [{"a": "x, [1] é", "b": [1, {"c": 2}]}, {"a": 'say "value": [', "b": []}, {"n": 3}]

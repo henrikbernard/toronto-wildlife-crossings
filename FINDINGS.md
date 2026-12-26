@@ -1629,3 +1629,27 @@ what is expected, and 40 that have a fifth of it: how many of them are found?
 **What it can't say.** Why a corner is odd: the list is a list of questions. A single person who reports every animal at one corner looks exactly like a bad corner.
 A corner that isn't on it can be just as bad, if a big road beside a ravine makes that the expected thing: those are on the shortlist. And
 as everywhere here: reports, not deaths.
+
+## 2026-12-26: the odd places have their tool, and nobody has looked yet
+
+`tools/odd` carries out the plan above. This was written, reviewed and published before any corner was looked at.
+
+**Does it work?** On average of 20 invented cities of each kind:
+
+| What is true there | | far more | far fewer |
+|---|---|---|---|
+| nothing but chance | on the list | 0 | 0 |
+| corners differ as they do here, 40 on arterial roads have 3 times and 40 a fifth of what is expected | on the list | 25 | 8.9 |
+| | wrongly on it | 0.2 | 0.3 |
+| | of the 40, counted as odd | 9.8 | 0.8 |
+| | the same, where at least 8 events were expected | 5.8 of 6.8 | 0.8 of 5.4 |
+| | the check says that the list holds | in all of them | in 45% |
+
+- **Chance alone puts nobody on a list,** and a place that is on one nearly always belongs there.
+- **Far more is found where there is enough to go by.** At a corner where two events would be normal in 14 years, six don't prove anything.
+- **Far fewer is hard to be sure of.** Two instead of ten can still be luck. So that list will be short, and if the check fails for it, that doesn't mean that
+  there are no such places.
+
+Both reviewers found the same mistake: how sure we are was worked out with an approximation that is wrong where hardly anything is expected. It could have
+put quiet corners on the list of far fewer. It is exact now. One of them noticed that a report on New Year's Eve and one on January 1 could tie
+the two halves of the check together; that never happened in these 14 years.
