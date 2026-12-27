@@ -143,7 +143,7 @@ Only Toronto has been looked at so far.
 
 ## Tools
 
-Python 3, standard library only, except `tools/explain`, `tools/recheck`, `tools/odd`, `tools/eyes` and `tools/forecast`, which need numpy. `-I` keeps Python from loading code out of the
+Python 3, standard library only, except `tools/explain`, `tools/recheck`, `tools/odd`, `tools/eyes`, `tools/cancelled` and `tools/forecast`, which need numpy. `-I` keeps Python from loading code out of the
 current folder, which matters next to downloaded files.
 
 Run them in this order:
@@ -200,6 +200,8 @@ Run them in this order:
 - `python3 -I tools/eyes` asks how many eyes a street has: how soon a second person reports the same animal, whether that
   explains why more is reported on big roads and at busy corners, and how many animals nobody reports. Without an option it tries the
   method on invented cities; `--reveal` shows the answer. Needs numpy.
+- `python3 -I tools/cancelled` asks why the City cancels so many first reports of an animal, and whether big roads, ravines and the
+  odd places stand without them. Without an option it tries the method on invented cities; `--reveal` shows the answer. Needs numpy.
 - `python3 -I tools/forecast` makes three forecasts of where dead animals will be reported in 2027,
   by the plan of 2026-12-26 in FINDINGS.md: from each place's past alone, with its surroundings, and with single trees as well.
   Without an option it asks whether one year can tell them apart. `--back` tries them on 2023 to 2026,

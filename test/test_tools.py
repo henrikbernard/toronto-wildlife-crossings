@@ -2,6 +2,7 @@
 """Tests for the tools. Run: python3 -I test/test_tools.py"""
 import collections, contextlib, csv, datetime, importlib.machinery, importlib.util, io, json, math, os, random, statistics, struct, sys, tempfile, unittest, zipfile
 
+os.environ.update(OPENBLAS_NUM_THREADS="1", OMP_NUM_THREADS="1")      # numpy's threads and new processes don't mix: Python warns
 sys.dont_write_bytecode = True  # loading tools/extract would otherwise leave tools/__pycache__
 
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
@@ -147,6 +148,7 @@ class Extract(unittest.TestCase):
             self.assertFalse(os.path.exists(out + ".part"))
 
     def test_unreadable_year_keeps_the_old_table(self):
+        self.addCleanup(csv.field_size_limit, csv.field_size_limit(131072))                     # Python's own; other tools raise it, for all that come after
         with tempfile.TemporaryDirectory() as d:
             raw = os.path.join(d, "raw")
             os.mkdir(raw)
@@ -3265,9 +3267,10 @@ class OddPlaces(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        global odd
+        global odd, recheck
         Explain.setUpClass()
         odd = load("odd")
+        recheck = odd.recheck
 
     def invented(self, per_ward=80, seed=3):
         """25 wards of corners 200 m apart in a line, wards 2 km apart, with events that follow the number of bins."""
@@ -3390,19 +3393,24 @@ class OddPlaces(unittest.TestCase):
         self.assertAlmostEqual(times, 1)
         self.assertTrue(0.6 < low < 0.9 and 1.1 < high < 1.4)                                    # whole wards are drawn again
 
+    def files(self, d):
+        """What tools/odd reads, for a made-up city. Returns the ids of its corners."""
+        Explain.city(self, d, years=range(2013, 2027))
+        with open(os.path.join(d, "dead_animals.csv"), "a", newline="", encoding="utf-8") as fh:
+            csv.writer(fh).writerow(["2026-12-05 08:00:00", "wildlife", "Closed", "intersection", "", "A1-0 ST", "B1-0 ST", "", "x"])      # after the plan's last day
+        ids = [f"{w}-{n}" for w in range(1, 26) for n in range(24)]
+        os.mkdir(os.path.join(d, "raw"))
+        line = lambda n, a, b: [n, a, b, "Local", json.dumps({"type": "LineString", "coordinates": [[-79.4, 43.7], [-79.4, 43.702]]})]
+        for name, head, body in (("crossings.csv", places.CROSSINGS, [[i, 43.6 + 0.01 * k, -79.4, "local", 2, "minor"] for k, i in enumerate(ids)]),
+                                 ("raw/centreline.csv", recheck.CENTRELINE, [line("7", "1-3", "x"), line("7", "1-3", "x"), line("8", "x", "2-3")]),
+                                 ("raw/intersections.csv", ["INTERSECTION_ID", "INTERSECTION_DESC"], [["1-3", "Big Rd / A St / B St"], ["1-3", "again"]])):
+            with open(os.path.join(d, name), "w", newline="", encoding="utf-8") as fh:
+                csv.writer(fh).writerows([head, *body])
+        return ids
+
     def test_from_the_files(self):
         with tempfile.TemporaryDirectory() as d:
-            Explain.city(self, d, years=range(2013, 2027))
-            with open(os.path.join(d, "dead_animals.csv"), "a", newline="", encoding="utf-8") as fh:
-                csv.writer(fh).writerow(["2026-12-05 08:00:00", "wildlife", "Closed", "intersection", "", "A1-0 ST", "B1-0 ST", "", "x"])      # after the plan's last day
-            ids = [f"{w}-{n}" for w in range(1, 26) for n in range(24)]
-            os.mkdir(os.path.join(d, "raw"))
-            line = lambda n, a, b: [n, a, b, "Local", json.dumps({"type": "LineString", "coordinates": [[-79.4, 43.7], [-79.4, 43.702]]})]
-            for name, head, body in (("crossings.csv", places.CROSSINGS, [[i, 43.6 + 0.01 * k, -79.4, "local", 2, "minor"] for k, i in enumerate(ids)]),
-                                     ("raw/centreline.csv", odd.recheck.CENTRELINE, [line("7", "1-3", "x"), line("7", "1-3", "x"), line("8", "x", "2-3")]),
-                                     ("raw/intersections.csv", ["INTERSECTION_ID", "INTERSECTION_DESC"], [["1-3", "Big Rd / A St / B St"], ["1-3", "again"]])):
-                with open(os.path.join(d, name), "w", newline="", encoding="utf-8") as fh:
-                    csv.writer(fh).writerows([head, *body])
+            ids = self.files(d)
             city = odd.read(d)
             n = city.P.ids.index("1-3")
             self.assertEqual((city.P.ids, city.rows[n]["name"], city.rows[0]["name"]), (ids, "Big Rd / A St / B St", ""))
@@ -3658,6 +3666,217 @@ class Eyes(unittest.TestCase):
             self.assertEqual(run(eyes, *wrong)[0], 1)
         with tempfile.TemporaryDirectory() as d:
             self.assertIn("could not read the inputs", run(eyes, d)[2])
+
+
+class Cancelled(unittest.TestCase):
+    """Needs numpy, like tools/explain."""
+
+    @classmethod
+    def setUpClass(cls):
+        global cancelled
+        OddPlaces.setUpClass()
+        cancelled = load("cancelled")
+
+    HOLES, rows, invented, files, city = Explain.HOLES, Explain.rows, OddPlaces.invented, OddPlaces.files, Explain.city
+
+    def some(self, n=2500, seed=1, wards=6, spots=60):
+        """Reports at random, half of them at addresses, many of the others at the same few corners."""
+        rng = np.random.default_rng(seed)
+        hours = np.sort(rng.uniform(0, 9000, n))
+        spot = np.where(rng.random(n) < 0.5, -1, rng.integers(-1, spots, n))
+        ward = np.where(spot >= 0, spot % wards, rng.integers(0, wards, n))
+        near = np.array([(a, b) for a in range(spots) for b in (a - 2, a - 1, a + 1, a + 2) if 0 <= b < spots])
+        rng.shuffle(near)
+        nearest = np.array([[(w + 1) % wards, (w + 2) % wards, (w + 3) % wards, -1] for w in range(wards)])
+        return cancelled.Reports(ward, hours, (hours // 720).astype(int), (spot < 0) & (rng.random(n) < 0.8), rng.random(n) < 0.3, spot, [(k,) for k in range(spots)],
+                                 tuple(near.T), nearest, ((0.0, 4000.0), (4500.0, 9000.0)))
+
+    def test_first_reports(self):
+        d = self.some(600)
+        for days in (3, 14):
+            by_hand = [n for n in range(600) if d.spot[n] >= 0 and any(a <= d.hours[n] - 336 and d.hours[n] + 24 * days <= b for a, b in d.spans)
+                       and not any(d.spot[m] == d.spot[n] and 0 < d.hours[n] - d.hours[m] <= 336 for m in range(600))]
+            self.assertGreater(len(by_hand), 20)
+            self.assertEqual(cancelled.firsts(d, days).tolist(), by_hand)
+
+    def test_before_and_after(self):
+        d = self.some()
+        first = cancelled.firsts(d, 3)[::7]
+        for start, end, which in ((0, 3, np.ones(2500, dtype=bool)), (0, 3, d.address), (1, 2, ~d.address)):
+            for nearest in (False, True):
+                by_hand = []
+                for n in first:
+                    def count(at, a, b):                                                       # before, after
+                        gap = d.hours[n] - d.hours[at & which]
+                        return np.array([((gap > a * 24) & (gap <= b * 24)).sum(), ((-gap > a * 24) & (-gap <= b * 24)).sum()])
+                    mine = d.ward == d.ward[n]
+                    others = np.isin(d.ward, d.nearest[d.ward[n]]) if nearest else ~mine
+                    part = count(mine, 0, 90).sum() / count(others, 0, 90).sum()
+                    before, after = count(mine & (d.spot != d.spot[n]), start, end) - part * count(others, start, end)
+                    by_hand.append(before - after)
+                np.testing.assert_allclose(cancelled.excess(d, first, start, end, which, nearest), by_hand, atol=1e-9)
+        near = [sum((0 < d.hours[n] - d.hours[m] <= 72) * 1.0 - (0 < d.hours[m] - d.hours[n] <= 72) for m in range(2500)
+                    if d.spot[m] >= 0 and 1 <= abs(d.spot[m] - d.spot[n]) <= 2) for n in first]
+        self.assertGreater(np.abs(near).sum(), 5)
+        np.testing.assert_allclose(cancelled.close_by(d, first, 3), near)
+
+    def test_wards_with_a_new_name(self):
+        d = self.some()
+        ward = np.where(d.hours < 5000, d.ward, d.ward + 6)                                     # all of them get a new name one day
+        ward[d.hours < 20] = 12                                                                 # nobody knows where that is
+        d = d._replace(ward=ward, nearest=np.concatenate([d.nearest, d.nearest + 6, np.full((1, 4), -1)]))
+        first = np.arange(2500)
+        alone = d.nearest.copy()
+        alone[4] = -1                                                                           # a ward that has no others near it
+        without = cancelled.settled(d._replace(nearest=alone), first, 3)
+        ok, hours = cancelled.settled(d, first, 3), d.hours
+        self.assertTrue(ok[ward == 4].any() and not without[ward == 4].any() and (without == ok)[ward != 4].all())
+        self.assertTrue(ok[((hours > 200) & (hours < 4850)) | ((hours > 5150) & (hours < 8850))].all())
+        self.assertFalse(ok[(np.abs(hours - 5000) < 72) | (hours < 20)].any())
+        seen = []
+        was, cancelled.excess = cancelled.excess, lambda d, first, *a: seen.append(first) or np.zeros(len(first))
+        try:
+            cancelled.share(d, 100, 3), cancelled.share(d, 100, 3, need=14)
+        finally:
+            cancelled.excess = was
+        for got, days in zip(seen, (3, 14)):
+            every = cancelled.firsts(d, days)
+            self.assertEqual(got.tolist(), every[cancelled.settled(d, every, days)].tolist())
+        self.assertLess(len(seen[1]), len(seen[0]))
+
+    def test_the_nearest_wards(self):
+        ward = np.repeat(np.arange(14), 50)
+        xy = np.stack([ward % 7 * 1000.0, np.zeros(700)], 1) + np.random.default_rng(1).normal(0, 10, (700, 2))
+        hours = np.tile(np.linspace(0, 100, 50), 14) + np.where(ward < 7, 0, 100)                 # new wards in the same places, later
+        xy[::5] = np.nan                                                                       # reports at addresses
+        xy[ward == 6] = np.nan                                                                  # one without any corner
+        got = cancelled.nearest_wards(ward, hours, xy)
+        self.assertEqual([sorted(got[w]) for w in (0, 3, 5, 9)], [[1, 2, 3, 4], [1, 2, 4, 5], [1, 2, 3, 4], [7, 8, 10, 11]])
+        self.assertEqual(got[6].tolist(), [-1] * 4)
+        self.assertEqual(sorted(cancelled.nearest_wards(ward[:150], hours[:150], xy[:150])[0]), [-1, -1, 1, 2])
+
+    def test_the_verdict(self):
+        mostly, some, nothing, open_ = cancelled.VERDICTS
+        for got, want in (((0.5, 0.9), mostly), ((0.49, 0.9), open_), ((0.01, 0.49), some), ((0.01, 0.5), open_), ((0, 0.4), nothing), ((-0.1, 0.5), open_),
+                          ((-0.3, -0.1), nothing), ((math.nan, math.nan), open_)):
+            self.assertEqual(cancelled.verdict(*got), want, got)
+        self.assertEqual(cancelled.both((0.7, 0.6, 0.8), (0.9, 0.8, 1)), mostly)
+        self.assertEqual(cancelled.both((0.7, 0.6, 0.8), (0.1, 0.0, 0.2)), open_)
+
+    def test_whole_months(self):
+        month = np.repeat(np.arange(100), 30)
+        mean, low, high = cancelled.average((month % 2).astype(float), month, 2000)
+        self.assertEqual(mean, 0.5)
+        self.assertAlmostEqual(high - low, 2 * 1.96 * 0.5 / 10, delta=0.02)                       # as for 100 months, not 3000 reports
+        self.assertTrue(all(map(math.isnan, cancelled.average(np.zeros(0), np.zeros(0, dtype=int), 100))))
+
+    def test_events_without_an_animal(self):
+        spot, hours, gone = zip((0, 0, 1), (0, 71, 0), (0, 142, 1), (0, 214, 1), (0, 215, 1), (1, 10, 1), (-1, 11, 1), (1, 9000, 0), (0, 9000, 1))
+        month = [2014 * 12 + 11] * 7 + [2015 * 12] * 2
+        d = cancelled.Reports(None, np.array(hours, dtype=float), np.array(month), None, np.array(gone, dtype=bool), np.array(spot), [(0,), (1, 2)], None, None, None)
+        got = cancelled.events_of(d)
+        self.assertEqual((got.spot.tolist(), got.year.tolist(), got.gone.tolist()), ([0, 0, 0, 1, 1], [2014, 2014, 2015, 2014, 2015], [False, True, True, True, False]))
+        by_year = cancelled.at_corners(d, got, ~got.gone, 4)
+        self.assertEqual((by_year[2014].tolist(), by_year[2015].tolist(), by_year[2020].sum()), ([1, 0, 0, 0], [0, 0.5, 0.5, 0], 0))
+        rng = np.random.default_rng(1)
+        events = cancelled.Events(None, rng.integers(2013, 2016, 900), rng.random(900) < np.tile([0.1, 0.5, 0.9], 300))
+        kind = np.tile([0, 1, 2], 300)
+        keep = [cancelled.by_chance(events, kind, np.random.default_rng(n)) for n in (1, 2)]
+        self.assertTrue((keep[0] != keep[1]).any() and (keep[0] & events.gone).any())
+        for k in range(3):
+            for y in (2013, 2014, 2015):
+                at = (kind == k) & (events.year == y)
+                self.assertEqual((~keep[0][at]).sum(), events.gone[at].sum())
+
+    def test_invented_cities(self):
+        d = self.some(60_000, spots=4000)._replace(spans=((0.0, 9000.0),))
+        found = {}
+        for w, (name, truth, busy) in enumerate(cancelled.WORLDS):
+            made = cancelled.invent(d, truth, busy, np.random.default_rng(w))
+            self.assertEqual((made.address.sum(), made.spot[made.address].max()), (d.address.sum(), -1))
+            self.assertAlmostEqual(made.cancelled[~made.address].sum() / d.cancelled[cancelled.firsts(d, 3)].sum(), 1, delta=0.08)
+            first = cancelled.firsts(made, 3)
+            self.assertGreater(len(first), 0.85 * (~made.address).sum())                         # each at a corner of its own, so nearly all are first
+            found[name] = cancelled.share(made, 100)[0][0]
+        none, every, _, half, *_ = found.values()
+        self.assertTrue(abs(none) < 0.35 and abs(every - 1) < 0.35 and abs(half - 0.5) < 0.35, found)
+
+    def test_from_the_files(self):
+        with tempfile.TemporaryDirectory() as d:
+            ids = self.files(d)
+            path = os.path.join(d, "dead_animals.csv")
+            with open(path, newline="", encoding="utf-8") as fh:
+                rows = list(csv.DictReader(fh))
+            for n, r in enumerate(rows):
+                r["ward"] = f"Somewhere ({n % 3})" if n > 1 else ""
+                r["status"] = "Cancelled" if n % 4 == 1 else "Closed"
+            last = dict(rows[-1])
+            rows += [dict(last, created="2020-05-05 08:00:00", place="postal", fsa="M1M", street_a="", street_b="", ward="Somewhere (2)", status="Closed"),
+                     dict(last, created="2012-12-05 08:00:00"), dict(last, created="2020-05-05 08:00:00", kind="domestic")]           # too early, and a pet
+            def save():
+                with open(path, "w", newline="", encoding="utf-8") as fh:
+                    out = csv.DictWriter(fh, extract.OUT)
+                    out.writeheader()
+                    out.writerows(rows)
+            save()
+            got, city, lost = cancelled.read(d)
+            self.assertEqual((lost, got.address.sum(), city.P.ids), (2, 1, ids))
+            inside = [r for r in rows if r["kind"] == "wildlife" and "2013" <= r["created"] < "2026-12"]
+            self.assertEqual((len(got.ward), got.cancelled.sum()), (len(inside), sum(r["status"] == "Cancelled" for r in inside)))
+            self.assertEqual(len(set(got.ward.tolist())), 5)                                  # two that don't say where are not from the same ward
+            self.assertEqual(sum(v.sum() for v in cancelled.at_corners(got, cancelled.events_of(got), True, len(ids)).values()), cancelled.odd.total(city, cancelled.odd.YEARS).sum())
+            rows.append(dict(last, created="2020-05-05 08:00:00", street_a="NEW ST", street_b="NEWER ST"))
+            save()
+            self.assertIn("could not read the inputs", run(cancelled, d)[2])
+
+    def whole(self, never=()):
+        """A city with some odd corners, and its reports. never: the corners where nearly all reports were cancelled."""
+        city, rng = self.invented(per_ward=40)
+        for y in odd.YEARS:
+            city.events[y][[i for i, k in enumerate(city.P.kind) if k <= 1][::9]] *= 6
+        spot, hours, month = [], [], []
+        for y in odd.YEARS:
+            start = (datetime.datetime(y, 1, 1) - datetime.datetime(2013, 1, 1)).total_seconds() / 3600
+            for n in np.flatnonzero(city.events[y]):
+                for t in rng.uniform(0, 300 * 24, int(city.events[y][n])):
+                    spot.append(n), hours.append(start + t), month.append(y * 12 + int(t // 720))
+        spot, n = np.array(spot), len(spot)
+        gone = rng.random(n) < np.where(np.isin(spot, never), 0.95, 0.3)
+        spot, hours, month, gone = (np.concatenate([v, w]) for v, w in ((spot, np.full(n, -1)), (hours, hours), (month, month), (gone, gone)))          # and as many at addresses
+        near = np.array([(a, b) for b, got in enumerate(city.near.of) for a in got if a != b])
+        d = cancelled.Reports(np.concatenate([city.P.ward[spot[:n]]] * 2), hours, month, spot < 0, gone, spot, [(k,) for k in range(len(city.P.ids))], tuple(near.T),
+                              np.array([[(w + k) % 25 + 1 for k in range(4)] for w in range(26)]), cancelled.eyes.City(*[None] * 8, ((0.0, 77_000.0), (79_000.0, 122_000.0))).spans)
+        return d, city._replace(events=cancelled.at_corners(d, cancelled.events_of(d), True, len(city.P.ids))), 0
+
+    def test_hidden_until_asked(self):
+        made = self.whole()
+        was, cancelled.read = cancelled.read, lambda data: made
+        shown = cancelled.why, cancelled.matters
+        cancelled.why = cancelled.matters = lambda *a: self.fail("the answer was shown")
+        try:
+            code, out, err = run(cancelled, "--cities", "1", "--boot", "100")
+            self.assertEqual((code, err), (0, ""))
+            self.assertIn("The answer is hidden", out)
+            cancelled.why, cancelled.matters = shown
+            code, out, err = run(cancelled, "--reveal", "--boot", "100", "--draws", "12")
+            self.assertEqual((code, err), (0, ""))
+            for words in ("THE VERDICT: ", "1 day ", "14 days", "only addresses", "corners up to 250 m away", "2022 to 2026", "10 to 14 days", "it stands", "it holds"):
+                self.assertIn(words, out)
+            self.assertNotIn("nan", out)
+            self.assertNotIn("IT DOES NOT STAND: cancelled events pile up", out)
+            d, city, _ = made
+            was_odd = cancelled.odd.judge(city, cancelled.odd.total(city, cancelled.odd.YEARS), cancelled.odd.total(city, cancelled.odd.RECENT))
+            made = self.whole(never=[n for n, _ in cancelled.odd.listed(city, was_odd.more, was_odd.extra)][:15])
+            code, out, err = run(cancelled, "--reveal", "--boot", "100", "--draws", "12")
+            self.assertEqual((code, err), (0, ""))
+            self.assertIn("IT DOES NOT STAND: cancelled events pile up", out)
+            self.assertGreaterEqual(out.count("   NO "), 8)
+        finally:
+            cancelled.read, (cancelled.why, cancelled.matters) = was, shown
+        for wrong in (["--cities"], ["--draws", "0"], ["--boot", "x"], ["--open"]):
+            self.assertEqual(run(cancelled, *wrong)[0], 1)
+        with tempfile.TemporaryDirectory() as d:
+            self.assertIn("could not read the inputs", run(cancelled, d)[2])
 
 
 class Fetch(unittest.TestCase):

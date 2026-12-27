@@ -2043,3 +2043,31 @@ at the top of the list.
 **Each of the 25 gets a mark:** whether it stays odd when only events count in which at least one report wasn't cancelled. The suggestions for a first visit follow those marks.
 
 **What it can't say.** Whether a crew really found an animal: "completed" may also mean that somebody went there. And still nothing about why it died.
+
+### Later the same day: a trap, and the method tried out
+
+Still before anything has been computed about the real cancelled reports.
+
+**A trap the plan had missed.** Suppose a crew falls behind after a busy week and cancels more. Then there are more reports before the cancelled ones than after, and it looks like duplicates. The plan takes that out when it happens in the whole city, but not when it
+happens in one area. So there is a second comparison now, with only the four nearest wards instead of all others: a crew works in several wards, but one animal lies in one. **The verdict counts only if both comparisons give the same one.** Otherwise it is "we can't tell".
+
+**The tool** is `tools/cancelled`. On invented cities, 100 of each kind:
+
+| What is true there | Found, against all other wards | Against the nearest four | The verdict |
+|---|---|---|---|
+| none are duplicates | -1% | -1% | "nothing speaks for duplicates" in 97 |
+| all are | 119% | 117% | "mostly the same animal" in 100 |
+| none, but the City cancels more after a busy week | 0% | 0% | "nothing speaks for duplicates" in 95 |
+| half are | 59% | 58% | "can't tell" in 54, "mostly the same animal" in 46 |
+| none, but more after a busy week in that ward and the nearest | 19% | 1% | "can't tell" in 95 |
+| none, but more after a busy week in that ward alone | 54% | 53% | "can't tell" in 93, "mostly the same animal" in 7 |
+
+The first four are the ones from the plan, and by its rule the method is used. Three things to remember when reading the answer:
+
+- **It reads high,** by up to a fifth. Reports come in clusters, and a duplicate comes at the end of one. The plan called the share a lower limit. That is wrong.
+- **"Mostly" can also come out where it is just half.**
+- **A crew that falls behind in one single ward** can't be told from duplicates by this number. The days can: duplicates get fewer the longer ago the first report was, and a busy week weighs the same on each of its days. So the excess is also shown day by day. And corners up to 250 m away
+  are too close for any ward's busy week to matter.
+
+Two reviews of the tool led to changes before the answer. First reports within days of a change in the names of the wards (the City drew new ones in 2018) are left out, because before and after would lie in different wards. All steps of the
+day-by-day view look at the same first reports. And the threshold for the 25 places really means 95% now.
