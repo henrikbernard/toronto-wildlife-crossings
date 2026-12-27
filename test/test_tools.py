@@ -3715,6 +3715,21 @@ class Cancelled(unittest.TestCase):
                     before, after = count(mine & (d.spot != d.spot[n]), start, end) - part * count(others, start, end)
                     by_hand.append(before - after)
                 np.testing.assert_allclose(cancelled.excess(d, first, start, end, which, nearest), by_hand, atol=1e-9)
+        xy = np.random.default_rng(3).uniform(0, 3000, (60, 2))
+        xy[7] = xy[8]                                                                           # two corners in one place aren't one corner
+        few = d._replace(xy=xy, spans=((0.0, 9000.0),))
+        sums, many = np.zeros((2, 2, 8)), [0, 0]
+        for n in cancelled.firsts(few, 7):
+            g = 0 if d.cancelled[n] else 1
+            many[g] += 1
+            for m in np.flatnonzero((d.spot >= 0) & (np.arange(2500) != n)):
+                gap = abs(d.hours[m] - d.hours[n]) / 24
+                far = math.dist(xy[d.spot[m]], xy[d.spot[n]])
+                ring = 0 if d.spot[m] == d.spot[n] else 1 + sum(far > r for r in cancelled.RINGS[1:])
+                sums[g, 0, ring] += 1e-3 / 24 < gap <= 1
+                sums[g, 1, ring] += 6 < gap <= 7
+        for g, got in enumerate(cancelled.how_far(few)):
+            np.testing.assert_allclose(got, np.stack([sums[g, 0] - sums[g, 1], sums[g, 1]], 1) / many[g], atol=1e-9)
         near = [sum((0 < d.hours[n] - d.hours[m] <= 72) * 1.0 - (0 < d.hours[m] - d.hours[n] <= 72) for m in range(2500)
                     if d.spot[m] >= 0 and 1 <= abs(d.spot[m] - d.spot[n]) <= 2) for n in first]
         self.assertGreater(np.abs(near).sum(), 5)
@@ -3743,6 +3758,25 @@ class Cancelled(unittest.TestCase):
             every = cancelled.firsts(d, days)
             self.assertEqual(got.tolist(), every[cancelled.settled(d, every, days)].tolist())
         self.assertLess(len(seen[1]), len(seen[0]))
+
+    def test_company(self):
+        d = self.some(900)
+        for which in (np.ones(900, dtype=bool), ~d.cancelled):
+            by_hand = {True: [0, 0], False: [0, 0]}
+            first = cancelled.firsts(d, 7)
+            for n in first[cancelled.settled(d, first, 7)]:
+                gap = np.abs(d.hours - d.hours[n])[which & (d.ward == d.ward[n]) & (np.arange(900) != n)] / 24
+                by_hand[bool(d.cancelled[n])][0] += not (gap <= 1).any()
+                by_hand[bool(d.cancelled[n])][1] += not ((gap > 6) & (gap <= 7)).any()
+            for gone, (share, low, high) in zip((True, False), cancelled.company(d, 200, which)):
+                today, another = by_hand[gone]
+                self.assertGreater(another, 20)
+                self.assertAlmostEqual(share, 1 - today / another)
+                self.assertTrue(low < share < high)
+        d = self.some(9000, spots=4000, wards=20)._replace(spans=((0.0, 9000.0),))                # quiet enough for days without a report
+        for w in (0, 1, 3):
+            found = [cancelled.company(cancelled.invent(d, *cancelled.WORLDS[w][1:], np.random.default_rng(n)), 100)[0][0] for n in range(5)]
+            self.assertAlmostEqual(np.mean(found), 0.632 * cancelled.WORLDS[w][1], delta=0.08)
 
     def test_the_nearest_wards(self):
         ward = np.repeat(np.arange(14), 50)
@@ -3845,22 +3879,22 @@ class Cancelled(unittest.TestCase):
         spot, hours, month, gone = (np.concatenate([v, w]) for v, w in ((spot, np.full(n, -1)), (hours, hours), (month, month), (gone, gone)))          # and as many at addresses
         near = np.array([(a, b) for b, got in enumerate(city.near.of) for a in got if a != b])
         d = cancelled.Reports(np.concatenate([city.P.ward[spot[:n]]] * 2), hours, month, spot < 0, gone, spot, [(k,) for k in range(len(city.P.ids))], tuple(near.T),
-                              np.array([[(w + k) % 25 + 1 for k in range(4)] for w in range(26)]), cancelled.eyes.City(*[None] * 8, ((0.0, 77_000.0), (79_000.0, 122_000.0))).spans)
+                              np.array([[(w + k) % 25 + 1 for k in range(4)] for w in range(26)]), ((0.0, 77_000.0), (79_000.0, 122_000.0)), np.array([r["xy"] for r in city.rows]))
         return d, city._replace(events=cancelled.at_corners(d, cancelled.events_of(d), True, len(city.P.ids))), 0
 
     def test_hidden_until_asked(self):
         made = self.whole()
         was, cancelled.read = cancelled.read, lambda data: made
-        shown = cancelled.why, cancelled.matters
-        cancelled.why = cancelled.matters = lambda *a: self.fail("the answer was shown")
+        shown = cancelled.why, cancelled.after, cancelled.matters
+        cancelled.why = cancelled.after = cancelled.matters = lambda *a: self.fail("the answer was shown")
         try:
             code, out, err = run(cancelled, "--cities", "1", "--boot", "100")
             self.assertEqual((code, err), (0, ""))
             self.assertIn("The answer is hidden", out)
-            cancelled.why, cancelled.matters = shown
+            cancelled.why, cancelled.after, cancelled.matters = shown
             code, out, err = run(cancelled, "--reveal", "--boot", "100", "--draws", "12")
             self.assertEqual((code, err), (0, ""))
-            for words in ("THE VERDICT: ", "1 day ", "14 days", "only addresses", "corners up to 250 m away", "2022 to 2026", "10 to 14 days", "it stands", "it holds"):
+            for words in ("THE VERDICT: ", "1 day ", "14 days", "only addresses", "corners up to 250 m away", "2022 to 2026", "10 to 14 days", "AFTER THE ANSWER", "the same corner", "more than 8000 m", "it stands", "it holds"):
                 self.assertIn(words, out)
             self.assertNotIn("nan", out)
             self.assertNotIn("IT DOES NOT STAND: cancelled events pile up", out)
@@ -3872,7 +3906,7 @@ class Cancelled(unittest.TestCase):
             self.assertIn("IT DOES NOT STAND: cancelled events pile up", out)
             self.assertGreaterEqual(out.count("   NO "), 8)
         finally:
-            cancelled.read, (cancelled.why, cancelled.matters) = was, shown
+            cancelled.read, (cancelled.why, cancelled.after, cancelled.matters) = was, shown
         for wrong in (["--cities"], ["--draws", "0"], ["--boot", "x"], ["--open"]):
             self.assertEqual(run(cancelled, *wrong)[0], 1)
         with tempfile.TemporaryDirectory() as d:

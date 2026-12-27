@@ -53,8 +53,12 @@ kind of road. (Corrected on 2026-12-26.)
   one of the 14 years.
 - **Odd places.** At 92 corners far more dead animals are reported than one would expect from the road, the traffic, the
   ravine and how much people call there. That isn't chance: corners chosen from half of the years had 2.5 times what is
-  expected in the other half. FINDINGS.md names 25 of them and says where a visit could start. Why they are odd, the data
-  can't say.
+  expected in the other half. FINDINGS.md names 25 of them and says where a visit could start. 15 of the 25 also stay when every event is
+  left out in which the City cancelled all reports. Why they are odd, the data can't say.
+- **"Cancelled" mostly means that somebody else had reported it too.** The City cancels 29% of the first reports of an animal at a corner.
+  About seven in ten of those have another report of the same animal within a day, often a few hundred metres away. (We measured this after
+  our planned test had failed: it took for granted that only later reports get cancelled.) Without all these events
+  big roads, ravines and odd places stand out just as much.
 - **Big roads keep a calendar of their own.** Compared with animals found at
   addresses, arterial roads have a larger share of their events in March to May and in
   September, and a smaller one in November and December: November was lower in every

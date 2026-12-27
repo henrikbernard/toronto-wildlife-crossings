@@ -1671,6 +1671,8 @@ the two halves of the check together; that never happened in these 14 years.
 
 Run once the method was public (commit cfa9ff1).
 
+> **Added on 2026-12-27.** 15 of the 25 places on the present list also stay on it when every event is left out in which the City cancelled all reports. Which ones: see "what are the cancelled first reports? (the answer)" at the end.
+
 **Far more: it holds.** Corners chosen from half of the years had **2.49 times** (2.14 to 2.83) what is expected in the other half, which had no part in
 choosing them. 91 of the 19,337 corners count as odd. These are the 25 places with the most events above what is expected:
 
@@ -2071,3 +2073,108 @@ The first four are the ones from the plan, and by its rule the method is used. T
 
 Two reviews of the tool led to changes before the answer. First reports within days of a change in the names of the wards (the City drew new ones in 2018) are left out, because before and after would lie in different wards. All steps of the
 day-by-day view look at the same first reports. And the threshold for the 25 places really means 95% now.
+
+## 2026-12-27: what are the cancelled first reports? (the answer)
+
+Run once the tool was public (commit 5e4c833).
+
+**Mostly the same animal, reported by somebody else as well. And the places stand without them.** But the first half of that isn't what the planned test says. The test was built on something that turned out to be wrong.
+
+### What the planned test says
+
+| Has an earlier report of the same animal | Against all other wards | Against the nearest four |
+|---|---|---|
+| cancelled first reports | 15% (7% to 24%) | 15% (6% to 23%) |
+| first reports that weren't cancelled | -16% (-22% to -11%) | -15% (-21% to -9%) |
+
+By our table that is "some of them are, but at least half can't be explained like that". Within one day it is 24%, and after that there is nothing. With 7 or 14 days, or from 2022 on, the verdict would be "nothing speaks for duplicates".
+
+### Why that is wrong
+
+The plan took for granted that of two reports about one animal the City cancels the *later* one. We should have checked that first. At corners with two reports within 12 hours:
+
+| | 2013 to 2021 | 2022 to 2026 |
+|---|---|---|
+| only the second is cancelled | 42% | 29% |
+| both are | 41% | 59% |
+| only the first is | 9% | 7% |
+| neither is | 9% | 5% |
+
+So in half of the cases or more the first one is cancelled too. Then there are as many reports after it as before, and before minus after sees nothing.
+
+### What we measured instead
+
+This was added after the answer, and is marked like that in the tool. It asks how many first reports have *any* other report of the same animal in their ward, up to a day before or after. The yardstick is the same weekdays and hours a week away.
+
+| With another report of the same animal | Cancelled first reports | Not cancelled |
+|---|---|---|
+| any | **74%** (70% to 77%) | 17% (12% to 21%) |
+| one that wasn't cancelled | **65%** (61% to 68%) | 10% (5% to 14%) |
+
+In the invented cities this is right to within 4 points. Quiet wards weigh more in it. When all count alike it is 70%, so we say about seven in ten.
+
+**Couldn't it be that the City just cancels more on a busy day?** Then there would be more reports everywhere on that day. There are more close by:
+
+| Other reports at corners on the same day | Cancelled first reports: extra, as a multiple of what is usual there |
+|---|---|
+| up to 250 m away | 12.5 times |
+| 250 to 500 m | 4.0 times |
+| 500 m to 1 km | 0.8 times |
+| 1 to 2 km | 0.2 times |
+| farther | less than 0.1 times |
+
+So people report the same animal at places up to about a kilometre apart, and the City finds out that it is one.
+
+**What follows from it.**
+- **"Cancelled" mostly doesn't mean that there was no animal.** Of 100 first reports 71 are kept, about 21 are cancelled and have company, and about 8 are cancelled without any. About those 8 we know nothing.
+- **We count some animals twice.** About one in five cancelled first reports has a kept one at a corner in the same ward. That makes about 6 of 100 first reports. Which of the two corners is the right one, the data doesn't say.
+- Leaving out events in which everything was cancelled is probably the better way to count, and not only the stricter one. For now nothing changes: the forecasts for 2027 were planned with all events, and they stay like that.
+
+### Does it matter for the places?
+
+All 10,373 events (28%) in which every report was cancelled taken out:
+
+| | With all events | Without those | |
+|---|---|---|---|
+| Big roads, times local streets | 12.6 (9.7 to 16.5) | 13.1 (9.9 to 17.3) | it stands |
+| Near a ravine, other requests held equal | 1.50 (1.35 to 1.68) | 1.55 (1.39 to 1.74) | it stands |
+| Odd places, in years that had no part in choosing them | 2.49 (2.12 to 2.84) | 2.73 (2.31 to 3.22) | it holds |
+
+If anything, all three get clearer.
+
+**Of the 25 named places 15 stay far above what is expected.** With as many events taken out by chance it would be 18 on average, and at least 15 in 95% of the cases. So it stands, but only just.
+
+| | Where | Events | Without the cancelled ones | Stays | Would stay by chance |
+|---|---|---|---|---|---|
+| 1 | Sheppard Ave E / Neilson Rd | 80 | 66 | **yes** | 100% |
+| 2 | Kingston Rd / Port Union Rd / Sheppard Ave E | 64 | 48 | **yes** | 100% |
+| 3 | Ellesmere Rd / Neilson Rd | 58 | 43 | **yes** | 100% |
+| 4 | Dundas St W / Royal York Rd / Royal York S Dundas E Ramp | 54 | 44 | **yes** | 100% |
+| 5 | Bayview Ave / Moore Ave | 61 | 39 | no | 87% |
+| 6 | Sheppard Ave E / Meadowvale Rd / Meadowvale Rd Trl | 54 | 47 | **yes** | 100% |
+| 7 | Don Mills Rd / Eglinton Ave E | 58 | 42 | **yes** | 94% |
+| 8 | York Mills Rd / Wilson Ave / Yonge St | 64 | 42 | no | 39% |
+| 9 | Park Rd / Rosedale Valley Rd / Rosedale Valley Trl | 61 | 48 | **yes** | 32% |
+| 10 | Ellesmere Rd / Morningside Ave | 55 | 42 | no | 58% |
+| 11 | Finch Ave E / Leslie St | 58 | 46 | no | 35% |
+| 12 | Dufferin St / Steeles Ave W | 44 | 39 | **yes** | 100% |
+| 13 | St Clair Ave E / Warden Ave | 52 | 40 | no | 40% |
+| 14 | Bathurst St / Sheppard Ave W | 51 | 33 | no | 36% |
+| 15 | York Mills Rd / Chipstead Rd / Banbury Rd | 41 | 39 | **yes** | 99% |
+| 16 | Sheppard Ave E / Twyn Rivers Dr | 45 | 40 | **yes** | 50% |
+| 17 | Martin Grove Rd / Mercury Rd / Westhumber Blvd | 42 | 34 | **yes** | 86% |
+| 18 | Bathurst St / Codsell Ave | 39 | 30 | **yes** | 92% |
+| 19 | Lawrence Ave E / Scarborough Golf Club Rd | 38 | 21 | no | 96% |
+| 20 | Bayview Ave / Post Rd | 42 | 25 | no | 46% |
+| 21 | Martin Grove Rd / Porterfield Rd | 39 | 31 | **yes** | 65% |
+| 22 | Mount Pleasant Rd / Roxborough Dr | 37 | 24 | no | 48% |
+| 23 | Eglinton Ave E / Pharmacy Ave | 35 | 26 | **yes** | 66% |
+| 24 | Crescent Town Rd / Dawes Rd | 34 | 29 | **yes** | 69% |
+| 25 | Steeles Ave E / Yonge St / Steeles Ave W | 31 | 21 | no | 63% |
+
+A "no" doesn't mean that the place is harmless. All of them still have more events than most corners in the city. Most of them were close to the line from the start: with fewer events they would drop out half of the time whatever is taken away. Only two are different, Lawrence Ave E / Scarborough Golf Club Rd and
+Bayview Ave / Moore Ave, where unusually many events were cancelled. Among 25 places one or two like that can be chance.
+
+**The 15 with a "yes" are the ones we can name with the most confidence.** The three suggestions for a first visit are all among them: Martin Grove Rd (both corners), Sheppard Ave E from Twyn Rivers Dr to Meadowvale Rd (both corners), and Ellesmere Rd / Neilson Rd.
+
+**What it can't say.** That these animals were hit by a car: see "Read this first" in the README. Or whether a crew really found one, even where a request was completed.

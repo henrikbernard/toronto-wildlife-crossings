@@ -27,6 +27,14 @@ PART 2, DOES IT MATTER. Every event in which all reports were cancelled is taken
 local streets, corners near ravines against others, and the odd places (tools/odd). With a third fewer events some of the odd places drop out by
 bad luck alone, so the same number of events in each road class and year is also taken out by chance.
 
+AFTER THE ANSWER. Part 1 takes for granted that of two reports the later one is cancelled. The City often cancels the first, or both, and then
+there are as many reports after as before. So this was added once the answer was known, and isn't in the plan:
+  company       the share of first reports with another report of the same animal in the ward up to a day before or after. If other reports
+                come independently, P(none within a day) = P(none on another day) x P(no other of the same animal). The other day is a
+                week away, less one: the same weekdays and hours. Where many reports come in on the day of a report anyway, it reads high
+  how far away  other reports at corners on the same day, beyond what is usual there. The same animal gives more close by; a day on which the
+                City has much to do, and cancels more, gives more everywhere
+
   (no option)  tries part 1 on invented cities where the truth is known, with 200 resamples at most. No answer
   --reveal     the answer to both parts
 
@@ -58,13 +66,15 @@ SEASON = 90 * DAY               # a ward's part of all reports is taken from so 
 BLINK = 1e-3                    # hours: the report itself is neither before nor after
 NEAREST = 4                     # wards
 STEPS = (0, 1, 2, 3, 5, 7, 10, 14)
+ANOTHER = (6, 7)                # days before and after: together the same weekdays and hours as the day before and the day after
+RINGS = (0, 250, 500, 1000, 2000, 4000, 8000, math.inf)      # metres
 HALF = 0.5
 VERDICTS = ("mostly the same animal, reported somewhere else as well", "some of them, but at least half aren't explained like that", "nothing speaks for duplicates", "can't tell")
 ROADS_STAND, TWICE_SURE = 10.0, 0.5
 
 # One entry for each report of dead wildlife. spot: which of the compared corners it names (two carriageways are one), or -1. of: the corners of
-# each spot. nearest: for each ward, the four nearest
-Reports = collections.namedtuple("Reports", "ward hours month address cancelled spot of near nearest spans")
+# each spot. nearest: for each ward, the four nearest. xy: where each spot is, in metres
+Reports = collections.namedtuple("Reports", "ward hours month address cancelled spot of near nearest spans xy", defaults=(None,))
 Events = collections.namedtuple("Events", "spot year gone")      # gone: all of its reports were cancelled
 
 
@@ -134,27 +144,34 @@ def excess(d, first, start, end, which, nearest=False):
     return before - after
 
 
+def pairs_of(low, high):
+    """(k, n) for every n from low[k] up to but not including high[k]."""
+    many = high - low
+    k = np.repeat(np.arange(len(many)), many)
+    return k, low[k] + np.arange(many.sum()) - (np.cumsum(many) - many)[k]
+
+
 def close_by(d, first, end):
     """The same for corners up to 250 m away. In so small a circle there is hardly anything to take out."""
     a, b = d.near
     at = np.flatnonzero(d.spot >= 0)
     at = at[np.argsort(d.spot[at], kind="stable")]
     s = d.spot[at]
-    low, high = np.searchsorted(s, a), np.searchsorted(s, a, "right")
-    many = high - low
-    copies = at[np.repeat(low, many) + np.arange(many.sum()) - np.repeat(np.cumsum(many) - many, many)]
-    before, after = sides(np.repeat(b, many), d.hours[copies], d.spot[first], d.hours[first], 0, end * DAY)
+    k, n = pairs_of(np.searchsorted(s, a), np.searchsorted(s, a, "right"))
+    before, after = sides(b[k], d.hours[at[n]], d.spot[first], d.hours[first], 0, end * DAY)
     return (before - after).astype(float)
 
 
-def average(values, month, boot):
-    """(mean, low, high), whole months drawn again."""
+def average(values, month, boot, by=None):
+    """(mean, low, high), whole months drawn again. by: the sum of the values divided by the sum of these instead of by their number."""
     _, m = np.unique(month, return_inverse=True)
-    if not len(values):
+    by = np.ones(len(values)) if by is None else by
+    if not by.sum():
         return math.nan, math.nan, math.nan
-    sums, n = np.bincount(m, values), np.bincount(m).astype(float)
+    sums, n = np.bincount(m, values), np.bincount(m, by)
     times = np.random.default_rng(20261227).multinomial(len(n), np.ones(len(n)) / len(n), boot)
-    return float(values.mean()), *map(float, explain.middle(times @ sums / np.maximum(times @ n, 1)))
+    drawn = times @ n
+    return float(values.sum() / by.sum()), *map(float, explain.middle(np.where(drawn > 0, times @ sums / np.where(drawn > 0, drawn, 1), np.nan)))
 
 
 def verdict(low, high):
@@ -188,6 +205,43 @@ def share(d, boot, days=WINDOW, which=None, start=0, nearest=False, need=None):
     got = excess(d, first, start, days, np.ones(len(d.ward), dtype=bool) if which is None else which, nearest)
     gone = d.cancelled[first]
     return tuple(average(got[g], d.month[first[g]], boot) for g in (gone, ~gone))
+
+
+# After the answer
+
+def company(d, boot, which=None):
+    """((share, low, high) of the cancelled first reports with another report of the same animal in the ward within a day, the same for
+    the others). which: the other reports that are looked at."""
+    first = firsts(d, ANOTHER[1])
+    first = first[settled(d, first, ANOTHER[1])]
+    which = np.ones(len(d.ward), dtype=bool) if which is None else which
+    none = lambda a, b: (sum(sides(d.ward[which], d.hours[which], d.ward[first], d.hours[first], a * DAY, b * DAY)) == 0).astype(float)
+    today, another = none(0, 1), none(*ANOTHER)
+    out = []
+    for g in (d.cancelled[first], ~d.cancelled[first]):
+        share_, low, high = average(today[g], d.month[first[g]], boot, another[g])
+        out.append((1 - share_, 1 - high, 1 - low))
+    return tuple(out)
+
+
+def how_far(d):
+    """[(how many more reports at corners there are within a day of a first report than usual, how many are usual) for each ring around it],
+    for the cancelled first reports and for the others. The corner itself comes first."""
+    first = firsts(d, ANOTHER[1])
+    at = np.flatnonzero(d.spot >= 0)
+    at = at[np.argsort(d.hours[at], kind="stable")]
+    t, when = d.hours[at], d.hours[first]
+
+    def rings(start, end):
+        out, near, away = np.zeros((len(first), len(RINGS))), max(start * DAY, BLINK), end * DAY
+        for low, high in ((np.searchsorted(t, when - away), np.searchsorted(t, when - near)), (np.searchsorted(t, when + near, "right"), np.searchsorted(t, when + away, "right"))):
+            k, n = pairs_of(low, high)
+            far = np.hypot(*(d.xy[d.spot[at[n]]] - d.xy[d.spot[first[k]]]).T)
+            np.add.at(out, (k, np.where(d.spot[at[n]] == d.spot[first[k]], 0, np.maximum(np.searchsorted(RINGS, far), 1))), 1)
+        return out
+    today, usual = rings(0, 1), rings(*ANOTHER)
+    gone = d.cancelled[first]
+    return tuple([(float(a - b), float(b)) for a, b in zip(today[g].mean(0), usual[g].mean(0))] for g in (gone, ~gone))
 
 
 # Part 1 tried where the truth is known
@@ -236,19 +290,22 @@ def invent(d, duplicates, busy, rng):
 def trial(d, cities, boot):
     def one(job):
         made = invent(d, *WORLDS[job[0]][1:], np.random.default_rng([27, *job]))
-        return share(made, boot)[0], share(made, boot, nearest=True)[0]
+        return share(made, boot)[0], share(made, boot, nearest=True)[0], company(made, 100)[0]
     got = spread(one, [(w, n) for w in range(len(WORLDS)) for n in range(cities)])
     good = True
     print(f"Invented cities, {cities} of each kind: how many of the cancelled first reports have an earlier report of the same animal")
     for w, (name, truth, _) in enumerate(WORLDS):
         mine = got[w * cities:(w + 1) * cities]
-        said = collections.Counter(both(*g) for g in mine)
+        said = collections.Counter(both(*g[:2]) for g in mine)
         mean, beside = (np.mean([g[k][0] for g in mine]) for k in (0, 1))
         print(f"  {name:62s} found {mean:5.0%} on average, against the nearest wards {beside:5.0%}   " + ", ".join(f"{s}: {100 * k / cities:.0f}%" for s, k in said.most_common()))
         if w in RIGHT and said[RIGHT[w]] < 0.8 * cities or w == 3 and abs(mean - truth) > CLOSE:
             good = False
     print("\nRight in at least 80 of 100 of the first three, and within 10 points for the fourth: " + ("yes. The method can be used" if good else "NO. By the plan the answer stays unknown"))
-    print("The last two aren't in the plan. Where a crew falls behind in one ward alone, only the days can tell it from duplicates: see the steps in the answer")
+    print("\nAdded after the answer: the share with another report of the same animal within a day, before or after")
+    for w, (name, truth, _) in enumerate(WORLDS):
+        print(f"  {name:62s} true {truth * -math.expm1(-1 / LATER):4.0%}, found {np.mean([g[2][0] for g in got[w * cities:(w + 1) * cities]]):4.0%} on average")
+    print("\nThe last two aren't in the plan. Where a crew falls behind in one ward alone, only the days can tell it from duplicates: see the steps in the answer")
 
 
 # Part 2
@@ -339,6 +396,21 @@ def why(d, boot):
         print(f"  {a:2d} to {b:2d} days   cancelled {gone[0]:+.3f} ({gone[1]:+.3f} to {gone[2]:+.3f})   not cancelled {others[0]:+.3f} ({others[1]:+.3f} to {others[2]:+.3f})")
 
 
+def after(d, boot):
+    print("\n\nAFTER THE ANSWER, not in the plan: with another report of the same animal in the ward up to a day before or after")
+    print(f"  {'':30s} {'cancelled':22s} not cancelled")
+    text = lambda v: f"{v[0]:.0%} ({v[1]:.0%} to {v[2]:.0%})"
+    for label, which in (("any other report", None), ("one that wasn't cancelled", ~d.cancelled)):
+        print(f"  {label:30s} {text(company(d, boot, which)[0]):22s} {text(company(d, boot, which)[1])}")
+    for label, span in zip(("2013 to 2021", "2022 to 2026"), d.spans):
+        got = company(d._replace(spans=(span,)), boot)
+        print(f"  {'any, ' + label:30s} {text(got[0]):22s} {text(got[1])}")
+    print("\nHow far away: reports at corners within a day, for each first report, beyond what is usual there, and as a multiple of the usual")
+    names = ["the same corner"] + [f"{a:g} to {b:g} m" if b < math.inf else f"more than {a:g} m" for a, b in zip(RINGS, RINGS[1:])]
+    for name, *got in zip(names, *how_far(d)):
+        print(f"  {name:20s} " + "   ".join(f"{label} {more:+.3f} ({more / usual if usual else math.nan:+.2f} times {usual:.3f})" for label, (more, usual) in zip(("cancelled", "not cancelled"), got)))
+
+
 def matters(d, city, boot, draws):
     P, events, times = city.P, events_of(d), recheck.weights(boot)
     n = len(P.ids)
@@ -406,7 +478,7 @@ def read(data):
     points = [tuple(np.mean([recheck.ravines.xy(*city.rows[c]["at"]) for c in corners], axis=0)) for corners in of]
     near = np.array([(a, b) for b, got in enumerate(odd.Near(points).of) for a in got if a != b], dtype=int).reshape(-1, 2)
     xy = np.array(points + [(math.nan, math.nan)])[spot]             # -1 is the last one
-    d = Reports(ward, hours, month, address, cancelled, spot, of, (near[:, 0], near[:, 1]), nearest_wards(ward, hours, xy), tuple(tuple((v - eyes.START).total_seconds() / 3600 for v in s) for s in eyes.SPANS))
+    d = Reports(ward, hours, month, address, cancelled, spot, of, (near[:, 0], near[:, 1]), nearest_wards(ward, hours, xy), tuple(tuple((v - eyes.START).total_seconds() / 3600 for v in s) for s in eyes.SPANS), np.array(points))
     events = events_of(d)
     again = at_corners(d, events, np.ones(len(events.spot), dtype=bool), len(where))
     if any(np.abs(again[y] - city.events[y]).max() > 1e-6 for y in odd.YEARS):
@@ -445,6 +517,7 @@ def main(argv):
         return 1
     if answer:
         why(d, opts["--boot"])
+        after(d, opts["--boot"])
         matters(d, city, opts["--boot"], opts["--draws"])
     else:
         trial(d, opts["--cities"], min(opts["--boot"], 200))
