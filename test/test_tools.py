@@ -2293,6 +2293,23 @@ class Surroundings(unittest.TestCase):
                         inside += areas.inside(x + 5 * i, y + 5 * j)
             self.assertAlmostEqual(g.share(x, y, 250), inside / n, delta=0.01)
 
+    def test_only_what_can_be_seen(self):
+        a, b = surroundings.Grid(0, 0, 1000, 995), surroundings.Grid(0, 0, 1000, 995)
+        a.add([[(0, 0), (600, 0), (600, 1000), (0, 1000)]])
+        b.add([[(300, 200), (1000, 200), (1000, 1000), (300, 1000)]])
+        self.assertAlmostEqual(a.share(300, 500, 250), 1, delta=0.001)                # asked before, so the totals have to be made anew
+        a.only(b)
+        self.assertAlmostEqual(a.share(300, 500, 250), 0.5, delta=0.001)
+        self.assertEqual((a.share(450, 500, 90), a.share(800, 500, 90), a.share(450, 90, 90)), (1, 0, 0))
+        self.assertAlmostEqual(b.share(800, 600, 90), 1)                               # the other one stays as it was
+        self.assertEqual([a.around(*p) for p in ((311, 211), (301, 211), (301, 201), (299, 201), (289, 211), (599, 500), (601, 500), (611, 500), (450, 994), (450, 1004), (450, 1015),
+                                                 (-1, 500), (-500, 500), (500, -500), (500, 5000), (5000, 500))], [9, 6, 4, 2, 0, 6, 3, 0, 6, 3, 0, 0, 0, 0, 0, 0])
+        self.assertEqual((b.around(995, 500), b.around(1005, 500)), (6, 3))                  # the grid is one square wider than the city
+        for other in (surroundings.Grid(0, 0, 1000, 1005), surroundings.Grid(10, 0, 1010, 995)):
+            with self.assertRaises(ValueError):
+                a.only(other)
+        self.assertEqual([surroundings.whole(*v) for v in ((3, 1), (3, 0.5), (0.2, 0.5), (0, 0.5), (0, 0), (0.0, 0.0))], [3, 6, 0.4, 0, None, None])
+
     def test_which_area(self):
         square = lambda x0, x1: [[[(x0, 0), (x1, 0), (x1, 1000), (x0, 1000)]]]
         r = surroundings.Regions([("a", square(0, 1000)), ("b", square(1000, 2000)), ("c", square(2000, 3000))])
@@ -2539,6 +2556,36 @@ class Surroundings(unittest.TestCase):
             self.assertIn("left out: green space Meadow", err)
             self.assertIn("left out: zone XX", err)
             self.assertNotIn("Traffic Island", err)
+            self.assertEqual([r["known"] for r in rows], ["1", "1"])
+
+    def test_the_edge_of_the_city(self):
+        """The same city, but everything north of the main street now belongs to someone else, except for a lake there."""
+        with tempfile.TemporaryDirectory() as d:
+            self.city(d)
+            self.assertEqual(run(surroundings, d)[0], 0)
+            with open(os.path.join(d, "surroundings.csv"), newline="") as fh:
+                before = list(csv.DictReader(fh))
+            with open(os.path.join(d, "raw", "wards.csv"), "w", newline="") as fh:
+                csv.writer(fh).writerows([["AREA_SHORT_CODE", "geometry"], ["03", self.area((-1000, -1000, 200, 2))], ["11", self.area((200, -1000, 2000, 2))]])
+            with open(os.path.join(d, "raw", "water.csv"), "w", newline="") as fh:
+                csv.writer(fh).writerows([["geometry"], [self.area((-300, 100, 0, 300))]])
+            code, _, err = run(surroundings, d)
+            self.assertEqual(code, 0, err)
+            with open(os.path.join(d, "surroundings.csv"), newline="") as fh:
+                one, two = csv.DictReader(fh)
+            land = 0.5 + 2 * 2 / (math.pi * 250)
+            lake = 0.25 - (250 * 100 - 100 ** 3 / (6 * 250)) / (math.pi * 250 ** 2)           # a quarter of the circle without its lowest 100 m, nearly
+            self.assertAlmostEqual(float(one["known"]), land + lake, delta=0.03)
+            self.assertAlmostEqual(float(two["known"]), land, delta=0.03)
+            half = land / 2 / (land + lake)                                                     # woods and shops east of it, houses west of it, and none on the lake
+            for k, want in (("trees", half), ("zone_shops", half), ("zone_houses", half + lake / (land + lake))):
+                self.assertAlmostEqual(float(one[k]), want, delta=0.03, msg=k)                  # the plan of the zones goes on over the lake here
+            self.assertEqual((two["green"], two["trees"], two["zone_houses"]), ("1", "0", "0"))   # all park, as far as anyone can see
+            self.assertAlmostEqual(float(two["single_trees"]), 1 / float(two["known"]), delta=0.001)
+            self.assertEqual((one["single_trees"], one["tall_trees"]), ("0", "0"))
+            self.assertAlmostEqual(float(one["bins"]), 1 / float(one["known"]), delta=0.001)   # a bin on the street, in a square that lies mostly outside; what is north of it doesn't count
+            same = ("streets", "ravine_m", "passage_m", "day_volume", "requests", "density", "daytime", "ward")
+            self.assertEqual([[r[k] for k in same] for r in (one, two)], [[r[k] for k in same] for r in before])
 
     def test_says_what_is_missing(self):
         with tempfile.TemporaryDirectory() as d:
@@ -2579,9 +2626,9 @@ class Explain(unittest.TestCase):
         for ward in range(1, 26):
             for n in range(per_ward):
                 r = dict.fromkeys(surroundings.OUT, "")
-                r.update({c: f"{rng.random():.4f}" for c in surroundings.OUT[5:] if not c.endswith("_trees")})
+                r.update({c: f"{rng.random():.4f}" for c in surroundings.OUT[5:] if c != "known" and not c.endswith("_trees")})
                 r.update({c: str(trees.randrange(300)) for c in surroundings.OUT if c.endswith("_trees")})
-                r.update(id=f"{ward}-{n}", ward=str(ward), neighbourhood=str(ward * 2 + n % 2), road_class=surroundings.ROADS[n % 4],
+                r.update(known="1", id=f"{ward}-{n}", ward=str(ward), neighbourhood=str(ward * 2 + n % 2), road_class=surroundings.ROADS[n % 4],
                          near_wards=str(ward - 1) if n == 0 and ward > 1 else str(ward + 1) if n == per_ward - 1 and ward < 25 else "",
                          streets=str(rng.choice((2, 3, 4, 5))), ravine_m=f"{rng.uniform(0, 500):.1f}", bins=str(rng.randrange(20)),
                          income=str(rng.randrange(50000, 200000)), requests=str(rng.randrange(100)), daytime=str(rng.randrange(2)))
@@ -3328,6 +3375,21 @@ class OddPlaces(unittest.TestCase):
         self.assertTrue(not holds and ratio < 1.3 and corners == odd.TOP)
         self.assertEqual(odd.check(self.invented()[0], 300)["fewer"][3:], (0, False))
 
+    def test_the_edge(self):
+        city, _ = self.invented()
+        events = odd.total(city, odd.YEARS)
+        self.assertIsNone(odd.at_the_edge(city, events, events, 300))
+        for n, r in enumerate(city.rows):
+            r["known"] = "0.7999" if n % 40 == 0 else "0.8"
+        at = np.arange(len(city.rows)) % 40 == 0
+        n, times, low, high = odd.at_the_edge(city, np.where(at, 3.0, 1.0), np.where(at, 2.0, 5.0), 300)
+        self.assertEqual(n, 50)
+        for got in (times, low, high):
+            self.assertAlmostEqual(got, 1.5)
+        n, times, low, high = odd.at_the_edge(city, np.where(at, city.P.ward * 1.0, 1.0), np.where(at, 13.0, 5.0), 300)
+        self.assertAlmostEqual(times, 1)
+        self.assertTrue(0.6 < low < 0.9 and 1.1 < high < 1.4)                                    # whole wards are drawn again
+
     def test_from_the_files(self):
         with tempfile.TemporaryDirectory() as d:
             Explain.city(self, d, years=range(2013, 2027))
@@ -3363,8 +3425,11 @@ class OddPlaces(unittest.TestCase):
                 self.assertEqual((code, err, os.listdir(d)), (0, "", []))
                 self.assertIn("The answer is hidden", out)
                 odd.reveal = shown
+                for r in city.rows[::40]:
+                    r["known"] = "0.5"
                 code, out, err = run(odd, "--reveal", "--boot", "100", d)
                 self.assertEqual((code, err), (0, ""))
+                self.assertIn("The 50 corners at the edge of the city", out)
                 self.assertIn("FAR MORE than expected", out)
                 with open(os.path.join(d, "odd.csv"), newline="", encoding="utf-8") as fh:
                     rows = list(csv.DictReader(fh))

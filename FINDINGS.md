@@ -1731,3 +1731,31 @@ That is less of a coincidence than it looks, so it is no second proof. A stretch
 than expected also lifts the stretch beside it. It does say where a fence and a visit would be about the same animals.
 
 Also put right: names such as McCowan Rd were written "Mccowan".
+
+## 2026-12-26: a mistake at the edge of the city (what gets corrected)
+
+**The mistake.** `tools/surroundings` measures how much of the circle of 250 m around a corner is woods, green land, houses or shops, and counts the litter
+bins and the trees in it. At the edge of the city a part of that circle lies in Vaughan, Markham, Mississauga or Pickering. The City's files say nothing about
+that part, and the tool took it for land with nothing on it. On Steeles Ave that is half of the circle. So the model thought that these corners have
+less around them than they do, and expected too little of them.
+
+**How it was found.** By asking, after the odd places were published, whether they bunch up anywhere. Three of the 25 lie exactly on the city limit. So this isn't written
+before the answer: a rough calculation has already been made, with other code. In it the corners with more than a fifth of their circle outside the city had 1.36 times
+what `tools/odd` expects of them, and the others 0.99. With shares of the part inside the city it was 1.13, and two places dropped off the list:
+Bayview Ave / Steeles Ave E and Eglinton Ave W / Centennial Park Blvd.
+
+**The correction.** What can be seen of a circle is the part in one of the City's wards or on water. The City's file has all of Lake Ontario, and nothing stands on a lake,
+so a corner by the shore stays as it was. Shares are now shares of the part that can be seen, and counts are brought up to a whole circle. That changes
+431 of the 19,337 intersections, and no number at any other.
+
+**What it can't correct.** Distances. A ravine, a creek or a bridge just outside the city isn't in the files either. At the edge there may be one closer than we think.
+How much is left will be shown: `tools/odd` now says how the corners at the edge do as a whole.
+
+Both reviewers found the same mistake in the first version of this correction: whether a tree or a bin lies in the city was decided by its square of 10 m and not by the exact line. It is
+exact now.
+
+**What happens now, fixed before the corrected tools are run on the events:**
+- No rule, limit or setting changes. Whatever the list of odd places is afterwards replaces the one above and the one on the map. The old one stays readable here, marked.
+- Everything that rests on these measurements is computed again: the model of 2026-12-23 for the twenty and the five wards, the two halves of the people group, the ravine recheck, the
+  look back of the forecasts. The five wards are used up, so that isn't a new test, only the same numbers without the mistake.
+- The three forecasts for 2027 haven't been made yet. They will use the corrected measurements. Nothing else in their plan changes.

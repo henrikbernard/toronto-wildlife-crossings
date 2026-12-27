@@ -14,7 +14,11 @@ other columns are kept. What the numbers have to do with the animals is for anot
 plan in FINDINGS.md (2026-12-23).
 
 An empty cell means "not known", never zero. Distances are capped at 500 m, as in tools/ravines.
-"Within 250 m" is a circle around the intersection, measured in squares of 10 m.
+"Within 250 m" is a circle around the intersection, measured in squares of 10 m. At the edge of the city
+a part of it lies in another municipality, of which the City's files say nothing. So shares are shares
+of the part they can see (known, below), and what is counted is brought up to a whole circle. Until
+2026-12-26 this tool took the rest for land with nothing on it. Distances can't be helped: a ravine or a
+bridge outside the city isn't in the files, so at the edge there may be a closer one.
 
   id, road_class   as in crossings.csv
   ward             the city ward it lies in, and near_wards: the others within 300 m
@@ -66,6 +70,9 @@ People
   born_abroad      share who are immigrants in the census's sense
 The last six say something about an area with thousands of people in it, and nothing about anyone
 who lives at the intersection.
+And last
+  known            share of the circle that the City's files can see: in one of its wards, or on water (it
+                   has the whole lake). 1 for nearly all
 """
 import array, collections, csv, importlib.machinery, importlib.util, io, itertools, json, math, os, re, statistics, struct, sys, zipfile
 import xml.etree.ElementTree as ElementTree
@@ -111,7 +118,7 @@ OUT = ["id", "ward", "near_wards", "neighbourhood", "road_class", "streets", "ra
        "day_volume", "speed85", "vehicles_h", "limit", "trees", "green", "water_m", "passage_m",
        "bins", "detached", *ZONES, "daytime",
        "requests", "walkers_h", "density", "older", "income", "renters", "language", "born_abroad",
-       "single_trees", "tall_trees", "thick_trees", "food_trees"]
+       "single_trees", "tall_trees", "thick_trees", "food_trees", "known"]
 # the census rows: the exact "Total" line of a table, and the line wanted below it (None: the total itself)
 SAMPLE = " - 25% sample data"
 AGE = "Total - Age groups of the population" + SAMPLE
@@ -193,6 +200,19 @@ class Grid:
                 if i < k:
                     self.rows[j][i:k] = b"\1" * (k - i)
         self.sums = None
+
+    def only(self, other):
+        """Unmark every square that isn't marked in the other grid, which has to be of the same size."""
+        if (self.x0, self.y0, self.w, self.h) != (other.x0, other.y0, other.w, other.h):
+            raise ValueError("two grids that don't lie on each other")
+        both = lambda a, b: bytearray((int.from_bytes(a, "little") & int.from_bytes(b, "little")).to_bytes(self.w, "little"))
+        self.rows = [both(a, b) for a, b in zip(self.rows, other.rows)]
+        self.sums = None
+
+    def around(self, x, y):
+        """How many are marked of the nine squares around (x, y): the one it lies in and its neighbours."""
+        i, j = math.floor((x - self.x0) / SIDE), math.floor((y - self.y0) / SIDE)
+        return sum(sum(r[max(i - 1, 0):max(i + 2, 0)]) for r in self.rows[max(j - 1, 0):max(j + 2, 0)])
 
     def share(self, x, y, reach):
         """How much of the circle around (x, y) is marked, 0 to 1."""
@@ -504,6 +524,11 @@ def limits_at(limit_rows, centreline):
     return out
 
 
+def whole(v, known):
+    """What v would be if all of the circle were like the part of it that is known. None if nothing is."""
+    return v if known == 1 else v / known if known else None
+
+
 def show(v):
     """A cell: empty for not known, else at most four places after the point."""
     if v is None:
@@ -553,16 +578,29 @@ def main(argv):
             elif r["ZN_ZONE"] not in OTHER_ZONES:
                 strange[f"zone {r['ZN_ZONE']}"] += 1
 
-        water = ravines.Areas([rings for r in table(raw("water.csv"), ["geometry"]) for rings in shapes(r)])
+        wet = [rings for r in table(raw("water.csv"), ["geometry"]) for rings in shapes(r)]
+        water = ravines.Areas(wet)
         structures = passages.read_structures(raw("structures.csv"))[0]
         bridges = [xy(lat, lon) for lat, lon, _, _ in structures]
-        bins = Spots([p for r in table(raw("litter_bins.csv"), ["STATUS", "geometry"]) if r["STATUS"] == "Existing" for p in points(r)])
+        named = [(str(int(r["AREA_SHORT_CODE"])), shapes(r)) for r in table(raw("wards.csv"), ["AREA_SHORT_CODE", "geometry"])]
+        wards = Regions(named)
+        visible = [*wet, *(rings for _, polygons in named for rings in polygons)]
+        known, outline = Grid(*box), ravines.Areas(visible)
+        for rings in visible:
+            known.add(rings)
+        for grid in layers.values():        # some of the files reach a little way out of the city
+            grid.only(known)
+
+        def seen(spots):
+            """Those that lie where the City's files can see. Only close to the edge does it take a look at the exact line, which is slow."""
+            close = ((p, known.around(*p)) for p in spots)
+            return Spots([p for p, n in close if n == 9 or n and outline.inside(*p)])
         air = trees_from_the_air(raw("tree_points.zip"))
         thick, food = city_trees(table(raw("street_trees.csv"), ["SPECIES_COMMON_NAME", "TREE_SIZE_DBH", "geometry"]))
-        single = {"single_trees": Spots([(x, y) for x, y, _ in air]), "tall_trees": Spots([(x, y) for x, y, h in air if h is not None and h >= TALL]),
-                  "thick_trees": Spots(thick), "food_trees": Spots(food)}
+        counted = {"bins": seen(p for r in table(raw("litter_bins.csv"), ["STATUS", "geometry"]) if r["STATUS"] == "Existing" for p in points(r)),
+                   "single_trees": seen((x, y) for x, y, _ in air), "tall_trees": seen((x, y) for x, y, h in air if h is not None and h >= TALL),
+                   "thick_trees": seen(thick), "food_trees": seen(food)}
         collection = Regions(collection_areas(raw("daytime_collection.zip")))
-        wards = Regions([(str(int(r["AREA_SHORT_CODE"])), shapes(r)) for r in table(raw("wards.csv"), ["AREA_SHORT_CODE", "geometry"])])
         outlines = [(str(int(r["AREA_LONG_CODE"])), shapes(r)) for r in table(raw("neighbourhoods.csv"), ["AREA_LONG_CODE", "geometry"])]
         lines = census(raw("census.xlsx"))
         if {n for n, _ in outlines} != set(lines):
@@ -600,13 +638,13 @@ def main(argv):
             v = number(t[col])
             r[name] = v / hours if hours and v is not None else None
         r["limit"] = limit.get(r["id"])
+        r["known"] = known.share(x, y, REACH)
         for name, grid in layers.items():
-            r[name] = grid.share(x, y, REACH)
+            r[name] = whole(grid.share(x, y, REACH), r["known"])
+        for name, spots in counted.items():
+            r[name] = whole(spots.count(x, y), r["known"])
         r["water_m"] = water.distance(x, y)
         r["passage_m"] = min([CAP] + [math.hypot(bx - x, by - y) for bx, by in bridges])
-        r["bins"] = bins.count(x, y)
-        for name, spots in single.items():
-            r[name] = spots.count(x, y)
         r["daytime"] = collection.at(x, y)
         r["requests"] = requests.get(r["id"], 0.0)
         r.update(facts[r["neighbourhood"]] if r["neighbourhood"] else dict.fromkeys(

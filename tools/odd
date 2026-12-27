@@ -30,7 +30,8 @@ what is expected, with a 95% interval above 1 (wards drawn again), those with fa
 not, that list isn't shown.
 
   (no option)  tries it on invented cities: how many corners get on a list by mistake, and how many that belong there are found
-  --reveal     the check, and the lists
+  --reveal     the check, and the lists. Also how the corners at the edge of the city do as a whole: the City's files say nothing
+               of what lies beyond it, and if that were taken for nothing being there, all of them would look a little odd
 
 The lists are lists of questions. Nothing here says why a corner is odd; one person who reports every animal looks just like a bad corner.
 A corner that isn't on them can be just as bad, if that is to be expected there: see tools/shortlist. Reports, not deaths.
@@ -66,6 +67,7 @@ SURE = 0.95
 FIRMEST = 10_000.0                       # pulls all the way, as good as
 TOP = 25
 HOLDS_MORE, HOLDS_FEWER = 1.5, 2 / 3     # in the years that had no part in choosing
+EDGE = 0.8                               # a corner is at the edge of the city if less of the circle around it can be seen
 PLANTED, STRONG, WEAK, MANY = 40, 3.0, 0.2, 8     # in the invented cities
 LENGTH = (("road", "length of road (log)", lambda r: explain.log(r["length"])),)
 OUT = ["kind", "rank", "id", "with", "intersection", "lat", "lon", "ward", "road_class", "events", "expected", "times", "extra_a_year", "events_2022_2026",
@@ -209,6 +211,18 @@ def check(city, boot, run=spread):
     return out
 
 
+def at_the_edge(city, events, expected, boot):
+    """(how many corners lie at the edge of the city, their events as a multiple of what is expected, low, high), or None without any."""
+    P, at = city.P, np.array([float(r["known"]) < EDGE for r in city.rows])
+    if not at.any():
+        return None
+    seen, due = by_ward(P, at * events), by_ward(P, at * expected)
+    times = recheck.weights(boot)
+    drawn = times @ due
+    low, high = explain.middle(np.where(drawn > 0, times @ seen / np.where(drawn > 0, drawn, 1), np.nan))
+    return int(at.sum()), float(seen.sum() / due.sum()), float(low), float(high)
+
+
 def read(data):
     csv.field_size_limit(64 * 1024 * 1024)
     rows = surroundings.table(os.path.join(data, "surroundings.csv"), surroundings.OUT)
@@ -284,6 +298,9 @@ def reveal(city, boot, path):
     for name, (ratio, low, high, n, holds) in held.items():
         print(f"  far {name:6s} {n:3d} corners   {ratio:.2f} times what is expected ({low:.2f} to {high:.2f})   {'it holds' if holds else 'IT DOES NOT HOLD: no list'}")
     got = judge(city, real, recent)
+    edge = at_the_edge(city, real, got.expected, boot)
+    if edge:
+        print("\nThe {} corners at the edge of the city, more than a fifth of the circle outside: {:.2f} times what is expected ({:.2f} to {:.2f})".format(*edge))
     now = to_total(P, got.expected, recent)
     years = sum((city.events[y] > 0).astype(int) for y in YEARS)
     out = []
