@@ -1986,3 +1986,60 @@ between the roads came from callers, the calling rate would rise by at least +0.
 difference. With 1.85 times as many new animals the verdicts stay, and with 4 times as many it is "it isn't who calls" for both.
 
 **What it can't say.** It is about reports that name an intersection. Three out of four give only a postal code, and at a front door it may be different. And it doesn't say why the animals died.
+
+## 2026-12-27: what are the cancelled first reports? (the plan)
+
+Written before anything in it has been computed.
+
+**The question.** The City cancels 84% of the second reports of an animal, which makes sense: it knows already. But it also cancels 29% of the *first* ones, where nobody had reported anything at that corner for two weeks. Why? There are two answers, and for this project they mean opposite things.
+
+- **It was reported somewhere else as well.** Three out of four reports give a postal code and not a corner. If somebody calls from the house next to the corner, we can't see that it is the same animal. Then the animal was real, and the corner is right.
+- **There was nothing to pick up:** gone already, a mistake, the caller changed their mind. Then some of our events were never an animal we should count, and a place could be on our lists because of them.
+
+**What the City says.** The description that comes with the data names as reasons for cancelling: the call was cut off, the caller doesn't want the request or takes it back, or it was made by mistake, "etc.". A City guide for its divisions
+(https://toronto.atlassian.net/wiki/spaces/TSKB/pages/2448228371, from 2022) also names duplicates, and says that 311 can't cancel the requests of Animal Services itself. Neither says what happens when a crew finds nothing.
+
+**What we have looked at:** the share of cancelled requests in the whole city, by year, month, weekday and hour, and by size of road (2026-12-26). It is 35% at intersections and 20% at addresses. It changes a lot from year to year (24% in 2014, 52% in 2025), so
+the habits of an office are in it too. Nothing by place, and nothing about what came before or after a cancelled report.
+
+### Part 1: why
+
+**The idea.** A request is a duplicate because of an *earlier* one. So if the cancelled first reports are duplicates, there have to be more reports than usual around them **before**, and not after. If there was nothing to pick up, before and after look alike.
+
+**How it is measured.**
+- First reports at the 19,337 intersections, as in `tools/eyes`: none at that corner in the 14 days before. 2013 to November 2026.
+- For each one the other reports of dead wildlife in the same ward are counted, at addresses and at other corners, in the 3 days before and in the 3 days after.
+- Before minus after is what is left when everything is taken out that is the same on both sides: the season, a wave of sickness, a ward with many reports. If the City cancels more after a busy time, before would be higher without any duplicate. That happens in the whole city at once, so the same difference in all other wards, scaled to this one, is subtracted.
+- What remains, per cancelled first report, is *the share that has an earlier report of the same animal*. It is a lower limit: third reports, which come after, and those across the border of a ward make it smaller.
+- The same for first reports that weren't cancelled. There it should be below zero, because *their* duplicates come later.
+
+**The verdict.** The 95% interval comes from drawing whole months again, 2,000 times.
+
+| The share with an earlier report | Verdict |
+|---|---|
+| the whole interval at or above 50% | mostly the same animal, reported somewhere else as well |
+| the interval above 0 and below 50% | some of them are, but at least half can't be explained like that by what we see |
+| the interval includes 0 and is below 50% | nothing speaks for duplicates |
+| anything else | we can't tell |
+
+**The same in other ways:** with 1, 7 and 14 days; only addresses; only other corners, and those up to 250 m away; 2013 to 2021 and 2022 to 2026.
+
+**First on invented cities:** the real reports at addresses, and cancelled reports at corners made up so that none, half or all of them are duplicates; and once none, but the City cancels more after a busy week. The method is used only if the verdict is right in at least 80 of 100 cities where none
+or all are duplicates, also with the busy weeks. For half of them, the average has to be within 10 points.
+
+### Part 2: does it matter for the places?
+
+Whatever comes out above: suppose the worst, that behind every event in which *all* reports were cancelled there was no animal. Take them all out and look again.
+
+| | It stands if |
+|---|---|
+| **Big roads:** 12.6 times the events of local streets | still at least 10 times, and the interval above half of that |
+| **Ravines:** 1.5 times the events with other requests held equal | the verdict of `tools/recheck` is still "it stands" |
+| **Odd places:** 25 are named, corners chosen from half of the years have 2.5 times what is expected in the other half | the check still holds, and no fewer of the 25 stay odd than when equally many events are taken out by chance |
+
+The last one needs chance as a yardstick, because with a third fewer events some places drop out by bad luck alone. The same number of events in each road class and year is taken out at random, 200 times. If fewer of the 25 stay than in 95% of those, then cancelled events pile up at the places we name, and that will be said
+at the top of the list.
+
+**Each of the 25 gets a mark:** whether it stays odd when only events count in which at least one report wasn't cancelled. The suggestions for a first visit follow those marks.
+
+**What it can't say.** Whether a crew really found an animal: "completed" may also mean that somebody went there. And still nothing about why it died.
