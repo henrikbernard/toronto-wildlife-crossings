@@ -1156,6 +1156,9 @@ knows; in the invented ones it was our choice. The limits of 50 and 65 in the pl
 > **Corrected on 2026-12-26.** The doubt below about the ravines was unfounded: with other requests held equal the 1.5 stands. We had
 > read one of six columns as if it were the whole ravine. See the last section of that date.
 
+> **Corrected on 2026-12-26.** Land outside the city had been taken for empty. Measured rightly, all the surroundings get 78.9 in the five wards
+> instead of 78.8, and 77.5 in the twenty instead of 77.4. No verdict changes. See the section "a mistake at the edge of the city. The answer".
+
 Run once the method was public (commit 344553e), first for the twenty wards, then, with nothing changed,
 for the five put away.
 
@@ -1254,6 +1257,9 @@ strong effects, then with effects half as strong:
 - *"No"* means small or nothing, not nothing: a weak effect was missed in up to 4 of 16 cities.
 
 ## 2026-12-24: is it how many people, or who they are? The answer
+
+> **Corrected on 2026-12-26.** Land outside the city had been taken for empty. Some of these numbers move by 0.1 or 0.2 points, and no verdict changes.
+> See the section "a mistake at the edge of the city. The answer".
 
 Run once the method was public (commit ec26048). Twenty wards, points:
 
@@ -1656,6 +1662,10 @@ the two halves of the check together; that never happened in these 14 years.
 
 ## 2026-12-26: the odd places. The answer
 
+> **Corrected the same day.** Land outside the city had been taken for empty, so too little was expected of corners at its edge. Two places here
+> don't belong on the list: **Bayview Ave / Steeles Ave E** (10) and **Eglinton Ave W / Centennial Park Blvd** (24). Finch Ave E / Leslie St and
+> Steeles Ave / Yonge St take their places, and 92 corners count as odd. See the section "a mistake at the edge of the city. The answer".
+
 Run once the method was public (commit cfa9ff1).
 
 **Far more: it holds.** Corners chosen from half of the years had **2.49 times** (2.14 to 2.83) what is expected in the other half, which had no part in
@@ -1700,7 +1710,8 @@ rule there is no list. The invented cities had warned us that this could happen.
   against 9 since 2022. The stretch for a fence that was ranked third on 2026-12-20 begins at the second of them.
 - **Sheppard Ave E, from Twyn Rivers Dr to Meadowvale Rd.** Also both, 380 m apart: 99 against 35, and 30 against 11 since 2022.
 - **Ellesmere Rd / Neilson Rd.** Four times what is expected since 2022.
-- **Bayview Ave / Steeles Ave E.** A bridge or large culvert is 45 m away. Do animals use it, and if not, why not?
+- ~~**Bayview Ave / Steeles Ave E.** A bridge or large culvert is 45 m away. Do animals use it, and if not, why not?~~ (No longer on the list, see above. The
+  question about the bridge is still a good one, and with 54 events the corner is still among the busiest.)
 
 What to look for, from the sidewalk and by day: a gap in a fence or hedge where a path comes out, tracks or droppings, a drain or culvert, garbage or food left out,
 places where a wall or a barrier leaves an animal on the road, and where along the road it would come out. A photo and the exact spot are worth more than any number here.
@@ -1723,6 +1734,8 @@ places where a wall or a barrier leaves an animal on the road, and where along t
 
 The map now shows the 25 odd places (a diamond) and the 25 busiest stretches where a fence could run (a line), next to the ravines. Each can be switched
 off, and each has its table on the page. The numbers are the ones above and those of 2026-12-20; nothing was worked out anew.
+
+> **Corrected the same day.** With the right list it is six of the 25 stretches, all of them among the first seven. The three others ended at Bayview Ave / Steeles Ave E.
 
 Seen side by side, the two lists meet: **nine of the 25 stretches touch an odd place, among them six of the first seven.** The stretch ranked first,
 Sheppard Ave E from Meadowvale Rd to Twyn Rivers Dr, lies exactly between two of them.
@@ -1759,3 +1772,50 @@ exact now.
 - Everything that rests on these measurements is computed again: the model of 2026-12-23 for the twenty and the five wards, the two halves of the people group, the ravine recheck, the
   look back of the forecasts. The five wards are used up, so that isn't a new test, only the same numbers without the mistake.
 - The three forecasts for 2027 haven't been made yet. They will use the corrected measurements. Nothing else in their plan changes.
+
+## 2026-12-26: a mistake at the edge of the city. The answer
+
+Run once the correction was public (commit ae9c49d).
+
+**The mistake was real, and small for everything but the list of odd places.** 138 corners have more than a fifth of their circle outside the city. They now have
+**1.13 times** what is expected (0.89 to 1.37), and that can be chance. The rest have 1.00.
+
+**The odd places.**
+- **Two leave the list.** Bayview Ave / Steeles Ave E has 54 events where 28 are expected and not 23. Eglinton Ave W / Centennial Park Blvd has 32 where 14 or 15 are expected and not 10. Both
+  still have about twice what is expected, but we can no longer be 95% sure that it is really 1.5 times or more.
+- **Two are new:**
+
+| | Where | Events since 2013 | expected | since 2022 | expected | Metres to a ravine area |
+|---|---|---|---|---|---|---|
+| 11 | Finch Ave E / Leslie St | 58 | 29 | 16 | 10 | 457 |
+| 25 | Steeles Ave / Yonge St | 31 | 11 | 10 | 4 | 500 or more |
+
+- **The other 23 stay,** each within one rank of where it was. What is expected of them changed by 1.2 events at most.
+- The check in the years that had no part in choosing says the same as before: 2.49 times (2.12 to 2.84). 92 corners count as odd. For far fewer not a single corner could be chosen now, so there is still
+  no list.
+- 15 of the 25 aren't on the shortlist of 2026-12-17.
+- **Two of the 25 lie on the city limit,** Dufferin St / Steeles Ave W and Steeles Ave / Yonge St. We tried, after the answer, what happens if the 1.13 is counted as normal for big roads at the edge: both still count as
+  odd, though the second falls just below the first 25.
+- For a first visit three suggestions are left: Martin Grove Rd, Sheppard Ave E at Twyn Rivers Dr, and Ellesmere Rd / Neilson Rd.
+
+**Everything else that was computed again:**
+
+| | before | now |
+|---|---|---|
+| the model of 2026-12-23, five wards | 78.8 | 78.9 |
+| the same, twenty wards | 77.4 (71.4 to 83.0) | 77.5 (71.5 to 83.0) |
+| food added to the road | +2.4 (0.3 to 4.9) | +2.2 (0.0 to 4.8) |
+| food taken from the full model | +2.5 (1.4 to 3.8) | +2.7 (1.5 to 4.1) |
+| numbers, added to the rest and taken from the full model | +13.1 and +12.7 | the same |
+| background, the same way | +0.3 and -0.1 | the same |
+| forecasts looked back at: surroundings against plain, 2023 to 2026 | +5.7, +5.5, +5.6, +5.4 | +5.7, +5.5, +5.6, +5.5 |
+| the ravine recheck | 1.50 | the same, to the last digit |
+
+- No verdict changes. The one that comes closest is food: it still counts as helping, but the interval of the first number now only just stays above 0.
+- In the made-up years for 2027 the rule tells the forecasts apart as often as before.
+- The trial of the odd places on invented cities was repeated. For far more it says the same. For far fewer the check holds in 5 of 20 cities, where it was 9 before. With 20 cities that is
+  no clear difference, and it says once more how hard that list is to be sure of.
+- The trials of 2026-12-23 and 2026-12-24 weren't repeated. They are about the method, and that hasn't changed.
+
+**What we take from it.** The odd places were checked in years that had no part in choosing them, and the mistake got through. It had to: it was the same every year. Such a check finds
+luck. It doesn't find something that is always measured wrongly.
