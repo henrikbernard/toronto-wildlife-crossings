@@ -1183,6 +1183,9 @@ place's own past does. The trees got 77.9 on the twenty, less than 2 points more
 | food | +2.4 (0.3 to 4.9) | +2.5 (1.4 to 3.8) | helps |
 | **people** | **+18.4 (14.7 to 22.8)** | **+13.0 (11.1 to 15.0)** | **helps** |
 
+> **Corrected on 2026-12-26.** What the next sentence says is mostly wrong. Where more is reported, people don't call much more readily: more lies there. The numbers of the model stand. See
+> "how many eyes does a street have? (the answer)" at the end.
+
 **The map of bad places is partly a map of who calls.** The group that was only there to correct for
 reporting adds more than all the others together: other 311 requests, pedestrians, density and the census, taken as one.
 Which of them does it wasn't tested, on purpose (since split in two: see 2026-12-24 below). The plan said that the project then has to say so at the
@@ -1912,3 +1915,74 @@ counted at all pulls the other way.
 
 Two reviews of the tool found mistakes, and they were corrected before the answer: the years before and after 2022 were compared with the events of all years, the check in the second week mixed two groups of first reports, and where there are no
 usable second reports at all the tool would have made up a number instead of saying "can't tell".
+
+## 2026-12-26: how many eyes does a street have? (the answer)
+
+Run once the tool was public (commit 5a186ff).
+
+**On big roads more is reported because more lies there, not because more people call.** On major arterials there are 12.6 times as many events per intersection as on local streets. But once an animal
+lies there, the next report comes only 1.2 times as readily.
+
+| How steeply it rises (logarithm) | The calling rate | The events | Verdict |
+|---|---|---|---|
+| with other 311 requests | +0.08 (+0.02 to +0.14) | +0.70 (+0.65 to +0.75) | a part of it is who calls, most of it isn't |
+| from local streets to major arterials | +0.17 (-0.01 to +0.34) | +2.54 (+2.27 to +2.80) | it isn't who calls |
+
+There were 1,529 second reports within 12 hours, and 37 of them were to be expected from new animals.
+
+**The same in other ways.** The two mildest verdicts change places, depending on how it is counted. "Much of it could be who calls" never comes out.
+
+| | Other requests | Big roads |
+|---|---|---|
+| within 6 hours | +0.11, a part | +0.21, a part |
+| within 24 hours | +0.07, a part | +0.16, it isn't |
+| 2013 to 2021 | +0.05, it isn't | +0.15, it isn't |
+| 2022 to 2026 | +0.13, a part | +0.23, it isn't |
+| a corner within 250 m counts as well | -0.11, it isn't | +0.18, a part |
+
+So the rule from the plan applies: hardly anything or a small part, we can't tell which, but not much.
+
+**What follows from it.**
+- The size of the road stands as the most important thing we know, and now on firmer ground.
+- Other 311 requests helped the model more than anything else about people. We had taken that as a sign that the map partly shows who calls. For the most part it doesn't. Where many requests come from, more goes on, and that seems to
+  bring animals and cars together too. What exactly, we don't know.
+- A quiet street with few reports is most likely one with few dead animals, and not one where nobody looks. We found no size of road and no number of requests at which people hardly call. We haven't looked
+  at anything else, such as single neighbourhoods.
+- The second view of the map that the plan had hoped for would look much like the first. We aren't making one.
+
+**How many nobody reports: perhaps most, but this is the weakest number here.** If an animal lies for so long when nobody calls:
+
+| | 1 day | 3 days | 7 days |
+|---|---|---|---|
+| everywhere | 92% | 79% | 62% |
+| major arterials | 92% | 78% | 61% |
+| minor arterials | 91% | 78% | 60% |
+| collectors | 93% | 83% | 67% |
+| local streets | 93% | 81% | 65% |
+
+It assumes that 311 writes down every call. If it wrote down only one in five of the second ones, about 40% would go unreported on major arterials (at 3 days), not 78%. On the other side, animals that are hard to see are hardly in it.
+
+### After the answer: three attempts to break it
+
+None of this was planned, and none of it is in the tool.
+
+**1. Are these really second reports of the same animal?** The City's own files say so, in a column we hadn't used for this: whether a request was cancelled.
+
+| Cancelled | First reports | Second reports |
+|---|---|---|
+| major arterials | 28% | 83% |
+| minor arterials | 32% | 86% |
+| collectors | 28% | 82% |
+| local streets | 29% | 88% |
+
+So most second calls are written down and then cancelled, because the City knows already, and about as often on big roads as on small ones. That was the biggest doubt left: had 311 left out second calls
+mostly on big roads, it would have looked just like this answer. Calls that were never written down can't be seen here either.
+
+**2. Animals aren't all equally easy to see.** In the invented cities they were. If only the most visible ones get reported on quiet streets, a second report comes soon there too, and a difference between callers
+could hide. We worked that out for 146 cases, with visibility from equal to extremely unequal, 1 to 30 days on the road, and 311 writing down from all to one in twenty of the second calls. If half of the difference
+between the roads came from callers, the calling rate would rise by at least +0.75. If all of it did, by at least +1.61. We measured +0.17, at most +0.34. In the worst of these cases that would still leave room for about a quarter of the difference.
+
+**3. New animals are counted too low.** In the second week after a first report 810 corners got their next one, and 438 were to be expected: reports come in waves, and we had assumed they don't. For the answer it makes no
+difference. With 1.85 times as many new animals the verdicts stay, and with 4 times as many it is "it isn't who calls" for both.
+
+**What it can't say.** It is about reports that name an intersection. Three out of four give only a postal code, and at a front door it may be different. And it doesn't say why the animals died.

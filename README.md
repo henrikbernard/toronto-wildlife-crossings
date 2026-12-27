@@ -19,13 +19,18 @@ we had fixed before looking, that means sickness may be behind a large part of t
 guess, made after seeing the answer, is about a quarter; it could be more or less. Some of
 these animals may have been hit *because* they were sick.
 
-**And this: the map is partly a map of who calls.** We let a program predict where dead animals
+**And this: a place without reports hasn't been shown to be safe.** We let a program predict where dead animals
 are reported in wards it had never seen, knowing only what lies around each intersection. It
 got 79 points of 100 (0: all places alike, 100: only chance is left), about as many as from the
 place's own past. What helped most, after the size and shape of the road, was how many people are around and how much
 they use 311 for *other* things. Who lives in the neighbourhood (age, income, language and so on, from the census)
-made no difference that we could see. Part of it may be that busy corners have more of everything. Either way, a
-place without reports hasn't been shown to be safe.
+made no difference that we could see.
+
+We used to say here that the map is therefore partly a map of who calls. Mostly it isn't. How soon a *second* person reports
+the same animal shows how readily people call, and on major arterials that is only 1.2 times as readily as on local streets,
+with 12.6 times as many reports. Whether callers have hardly any part in it or a small one depends on how second reports are
+counted; a large one never comes out. How many are never reported at all is much less certain: perhaps most, on every
+kind of road. (Corrected on 2026-12-26.)
 
 - **The same intersections come back year after year.** Split the years into two
   halves that share no reports: 69 of the 100 busiest intersections of one half are
