@@ -1819,3 +1819,65 @@ Run once the correction was public (commit ae9c49d).
 
 **What we take from it.** The odd places were checked in years that had no part in choosing them, and the mistake got through. It had to: it was the same every year. Such a check finds
 luck. It doesn't find something that is always measured wrongly.
+
+## 2026-12-26: how many eyes does a street have? (the plan)
+
+Written before anything in it has been computed for any place or kind of place.
+
+**The question.** The map is partly a map of who calls. The number of other 311 requests at a corner says more about reported animals than anything else we have, and we can't tell
+why: because more people there report what they see, or because more goes on there, for animals too. As long as we can't, a quiet street with few reports may be safe, or
+it may be a street where nobody looks. And the biggest finding here, that the size of the road matters most, could partly mean that more people pass by on big roads.
+
+**The idea.** When an animal has just been reported, everybody knows one thing about that corner: it is lying there. How soon does a *second* person report it? Where many people look and call, soon. Where
+few do, hardly ever, because the City picks it up first. So the second report measures the eyes of a street, and the number of animals has nothing to do with it. That is what
+we were missing: something that depends on the callers and not on the animals.
+
+**What we have looked at,** to see whether it can be done: only the whole city together. Of 39,921 first reports at intersections 1,908 were followed by another one within 12 hours. In the first three hours there are
+about 0.8 for every 100 animals and hour, after a day 0.1, and in the second week 0.015. So nearly all of the early ones are about the same animal.
+
+**How it is measured.**
+- The 19,337 intersections of the later work, reports from 2013 to November 2026. A *first report* is one with no other at that corner in the 14 days before.
+- A *second report* is the next one there, more than 5 minutes and at most 12 hours later. Within 5 minutes it is more likely one person who has pressed the button twice.
+- Nobody calls at four in the morning. So the 12 hours are counted by the share of a day's reports that comes in at those hours in the whole city.
+- A new animal can turn up in the same 12 hours. How many of those to expect follows from the corner's own number of events, and they are subtracted.
+- The result is the *calling rate*: how many reports a day an animal would get that lies there and isn't picked up.
+
+**Test 1: other requests.** A regression inside the road classes says how steeply the calling rate rises with the number of other requests, and another one how steeply the events do. If requests only stand for
+callers, the calling rate has to rise at least as steeply as the events. If they stand for something else, it doesn't rise.
+
+**Test 2: the size of the road.** The same for major arterials against local streets: how many times the calling rate, how many times the events.
+
+**The verdict, the same for both.** Steepness is compared in logarithms, and the 95% intervals come from drawing whole wards again, 2,000 times.
+
+| The calling rate rises | Verdict |
+|---|---|
+| interval above 0, and at least half as steeply as the events | much of it could be who calls |
+| interval above 0, but less than half as steeply | a part of it is who calls, most of it isn't |
+| interval includes 0 and ends below half | it isn't who calls |
+| anything else | we can't tell |
+
+"Could be", because the calling rate says how much *at most* is due to callers. Where nearly every animal gets reported anyway, twice the eyes don't find twice as many.
+
+**How many does nobody report?** That follows from the calling rate and from how long an animal lies there if nobody calls, before something eats it, the snow plough takes it or nothing is left. We don't know how long, so
+there will be three answers, for 1, 3 and 7 days, for the whole city and for each road class. No verdict: it is a range, and probably on the low side, because an animal has to be reported once to be
+counted here at all, and those lie where people look.
+
+**What could spoil it, and what we do about it.**
+
+| | |
+|---|---|
+| The City picks up faster on big roads, so there is less time for a second report | everything again with 6 hours instead of 12, and with 24 |
+| 311 may tell a caller that it knows already, and write nothing down | if it does so everywhere alike, the level is too low, but the comparisons hold. The level is called a lower bound |
+| The way of reporting changed in 2022 | 2013 to 2021 and 2022 to 2026 each by themselves |
+| Two animals at one spot (a mother with her young) are reported twice by one person | nothing. It can't be told apart |
+
+If one of these changes a verdict, the README says so in the same sentence as the verdict.
+
+**First on invented cities,** with the real corners and made-up animals, callers and pick-ups: once the requests stand only for callers, once only for animals, once for both by half, and the same for the size of the road. The method is used
+only if the right verdict comes out in at least 80 of 100 cities where it is one or the other. If it doesn't, that gets published, and the answer stays unknown.
+
+**What hangs on it.** If it works, the map can get a second view: not where animals are reported, but where they probably lie, with the streets where hardly anyone looks. That would be
+the first list of places that no report could have led us to. If it doesn't, we know that this data can't say it, and that somebody would have to walk those streets and count. The three forecasts for 2027 stay as they
+are: they are about reports.
+
+**What it can't say.** Why an animal died, or which kind it was. And how many were taken away by someone who never called.
