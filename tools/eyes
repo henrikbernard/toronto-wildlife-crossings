@@ -1,0 +1,428 @@
+#!/usr/bin/env python3
+"""How many eyes does a street have? How soon a second person reports the same animal, and what follows from it.
+
+Usage: python3 -I tools/eyes [--reveal] [--cities N] [--boot N] [data_dir]
+       (defaults: 100 invented cities of each kind, 2000 resamples, data)
+Reads  data/surroundings.csv (tools/surroundings), data/dead_animals.csv (tools/extract), and
+       data/places.csv and data/crossings.csv (tools/places)
+Needs  numpy, as tools/explain does
+
+This follows the plan of 2026-12-26 in FINDINGS.md ("how many eyes does a street have?"), written before anything was
+computed for any place. When an animal has just been reported, it is lying there. How soon a second person reports it
+depends on how many people look and call, and not on how many animals there are.
+
+  a first report    one with no other at that corner in the 14 days before
+  a second report   the next one there, more than 5 minutes and at most 12 hours later
+  the time          those 12 hours, or less if the second report comes sooner, counted by the share of a day's reports that
+                    comes in at those hours in the whole city: nobody calls at four in the morning
+  new animals       how many of the second reports are to be expected from new ones, by the corner's other events
+  the calling rate  (second reports - new animals) / time: how many reports a day an animal would get that is left lying
+
+THE TESTS compare how steeply two things rise, in logarithms: the calling rate and the events.
+  1  with the number of other 311 requests at a corner, inside the road classes (two Poisson regressions)
+  2  from local streets to major arterials
+THE VERDICT for each. The 95% interval of the calling rate comes from drawing whole wards again.
+  above 0, and at least half as steep as the events     much of it could be who calls
+  above 0, but less than half as steep                  a part of it is who calls, most of it isn't
+  not above 0, and all of it below half                 it isn't who calls
+  anything else                                         can't tell
+
+HOW MANY NOBODY REPORTS follows from the calling rate and from how long an animal lies if nobody calls. That isn't known, so it
+is worked out for 1, 3 and 7 days. Probably on the low side: only animals that somebody saw are counted here at all.
+
+  (no option)  tries it on invented cities where the truth is known, with 200 resamples at most. No answer
+  --reveal     the answer, and again with 6 and 24 hours, for the years before and after 2022, and with second reports that name a
+               corner up to 250 m away: who can't stop, or doesn't know exactly where it was, may name the next one
+
+Reports, not deaths. Nothing here says why an animal died, or how many were taken away by someone who never called.
+"""
+import collections, csv, datetime, importlib.machinery, importlib.util, math, os, sys
+
+sys.dont_write_bytecode = True
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)        # -I leaves the script's folder off the path
+from lib import spread, wildlife_at_intersections  # noqa: E402
+
+
+def sibling(name):
+    loader = importlib.machinery.SourceFileLoader(name, os.path.join(HERE, name))
+    spec = importlib.util.spec_from_loader(name, loader)
+    mod = importlib.util.module_from_spec(spec)
+    loader.exec_module(mod)
+    return mod
+
+
+odd = sibling("odd")            # says so if numpy is missing
+explain, recheck, surroundings = odd.explain, odd.recheck, odd.surroundings
+np, ROADS = explain.np, surroundings.ROADS
+
+START = datetime.datetime(2013, 1, 1)
+# the days the City's files cover: November and December 2021 are missing
+SPANS = ((datetime.datetime(2013, 1, 1), datetime.datetime(2021, 11, 1)), (datetime.datetime(2022, 1, 1), datetime.datetime(2026, 12, 1)))
+QUIET = 14 * 24.0               # hours without a report before a first one
+TWICE = 5 / 60                  # hours: closer together it is one person who pressed the button twice
+WINDOW, OTHERS = 12.0, (6.0, 24.0)
+SAME = explain.DAYS * 24.0      # hours: reports closer together are one event, as everywhere here
+FAR = 1e7                       # more hours than there are
+LIES = (1, 3, 7)                # days an animal lies there if nobody calls
+MUCH = 0.5                      # half as steep as the events
+FAINT = 1e-9
+VERDICTS = ("much of it could be who calls", "a part of it is who calls, most of it isn't", "it isn't who calls", "can't tell")
+
+# spot: the corners a report can mean (two carriageways are two corners). of, part: for each spot, its corners and what part each gets
+City = collections.namedtuple("City", "kind ward busy events spot hours of near spans")
+Seen = collections.namedtuple("Seen", "second time new")
+
+
+# Measuring
+
+def day_by_hour(hours):
+    """What part of a day's reports has come in by each full hour, 25 numbers from 0 to 1."""
+    return np.concatenate([[0.0], np.cumsum(np.bincount((hours % 24).astype(int), minlength=24)) / len(hours)])
+
+
+def counted(hours, day):
+    """Days since the start, each day's hours weighted by the reports that come in at them."""
+    return np.floor(hours / 24) + np.interp(hours % 24, np.arange(25), day)
+
+
+def merged(spot, hours, spots):
+    """How many events each spot has: reports less than three days after the one before belong to the same."""
+    order = np.lexsort((hours, spot))
+    s, t = spot[order], hours[order]
+    new = np.ones(len(s), dtype=bool)
+    new[1:] = (s[1:] != s[:-1]) | (t[1:] - t[:-1] >= SAME)
+    return np.bincount(s[new], minlength=spots).astype(float)
+
+
+def events_in(city, spans):
+    """How many events each spot has in the time the files cover."""
+    inside = np.zeros(len(city.hours), dtype=bool)
+    for a, b in spans:
+        inside |= (city.hours >= a) & (city.hours < b)
+    return merged(city.spot[inside], city.hours[inside], len(city.of))
+
+
+def follow(city, day, window=WINDOW, spans=None, nearby=False, need=0.0):
+    """What came after each first report, added up for each spot. nearby: a second report may name another spot close by.
+    need: take only first reports after which the files go on for at least so many hours."""
+    spots, spans = len(city.of), spans or city.spans
+    order = np.lexsort((city.hours, city.spot))
+    s, t = city.spot[order], city.hours[order]
+    alone = np.ones(len(s), dtype=bool)
+    alone[1:] = (s[1:] != s[:-1]) | (t[1:] - t[:-1] > QUIET)
+    known = np.zeros(len(s), dtype=bool)                              # the files say what came before and after
+    for a, b in spans:
+        known |= (t - QUIET >= a) & (t + max(window, need) <= b)
+    at = np.flatnonzero(alone & known)
+    who, when = s[at], t[at]
+
+    days = sum(b - a for a, b in spans) / 24
+    events = events_in(city, spans)
+    others = np.maximum(events - 1, 0)                                # the one in hand says nothing about how often there is another
+    if nearby:
+        a, b = city.near                                              # every report at spot a is also looked at from spot b
+        by = np.argsort(a, kind="stable")
+        a, b = a[by], b[by]
+        first, last = np.searchsorted(a, s), np.searchsorted(a, s, "right")
+        copies = np.repeat(np.arange(len(s)), last - first)
+        place = np.arange(len(copies)) - np.repeat(np.cumsum(last - first) - (last - first), last - first)
+        s, t = np.concatenate([s, b[first[copies] + place]]), np.concatenate([t, t[copies]])
+        order = np.lexsort((t, s))
+        s, t = s[order], t[order]
+        others = others + np.bincount(b, events[a], spots)
+    n = np.searchsorted(s * FAR + t, who * FAR + when + TWICE, "right")
+    then = np.where(np.append(s, -1)[n] == who, np.append(t, np.inf)[n], np.inf)                          # never, if the next is another spot's
+    second = np.round(then - when, 6) <= window                       # twelve hours to the second are twelve hours
+    time = counted(np.where(second, then, when + window), day) - counted(when + TWICE, day)
+    add = lambda v: np.bincount(who, v, spots)
+    return Seen(add(second.astype(float)), add(time), add(time * others[who] / days))
+
+
+def to_corners(city, values):
+    """What belongs to a spot, shared equally between its corners."""
+    out = np.zeros(len(city.kind))
+    for v, corners in zip(values, city.of):
+        for c in corners:
+            out[c] += v / len(corners)
+    return out
+
+
+def corners(city, seen):
+    return Seen(*(to_corners(city, v) for v in seen))
+
+
+def second_week(city, day):
+    """(corners that got their next report in the second week after a first one, how many to expect from new animals)"""
+    one, two = (follow(city, day, h, need=2 * 7 * 24.0) for h in (7 * 24.0, 2 * 7 * 24.0))
+    return two.second.sum() - one.second.sum(), two.new.sum() - one.new.sum()
+
+
+# How steeply
+
+def fit(X, seen, time, new, weight, start=None):
+    """The numbers b for which seen is most likely, if it is Poisson around time * exp(X b) + new."""
+    if start is None:
+        start = np.zeros(X.shape[1])
+        start[:len(ROADS)] = math.log(max((seen - new).sum(), 1.0) / time.sum())
+    b = start.copy()
+    for _ in range(60):
+        rise = time * np.exp(np.clip(X @ b, -30, 30))
+        mean = rise + new
+        slope = X.T @ (weight * (seen / mean - 1) * rise)
+        bend = (X * (weight * rise * rise / mean)[:, None]).T @ X
+        step = np.linalg.solve(bend + 1e-9 * np.eye(len(b)), slope)
+        step *= min(1.0, 1.0 / max(np.abs(step).max(), FAINT))
+        b += step
+        if np.abs(step).max() < 1e-7:
+            break
+    return b
+
+
+def steep(kind, ward, busy, seen, times, run=spread):
+    """(b, [b for each draw of the wards]) of the regression on the road class and the logarithm of other requests."""
+    at = seen.time > 0
+    X = np.column_stack([kind[at] == k for k in range(len(ROADS))] + [busy[at]]).astype(float)
+    data = [v[at] for v in seen]
+    whole = fit(X, *data, np.ones(at.sum()))
+    start = whole if whole.min() > -12 else None                      # a class without any rate would hold the draws where it is
+    return whole, np.array(run(lambda w: fit(X, *data, w[ward[at] - 1], start), list(times)))
+
+
+def big_against_small(kind, ward, seen, times):
+    """(the logarithm of how many times the rate on major arterials is that on local streets, the same for each draw). Not a
+    number where neither has a rate. One that is missing on one side only is a very big or very small number in a draw, so
+    that the interval gets wide, and not a number in the whole."""
+    sums = [[np.bincount(ward[kind == k] - 1, v[kind == k], recheck.WARDS) for v in seen] for k in (0, len(ROADS) - 1)]
+
+    def times_as_many(w):
+        (a, at, an), (b, bt, bn) = [[w @ v for v in s] for s in sums]
+        a, b, none = a - an, b - bn, (at <= 0) | (bt <= 0)
+        out = np.log(np.maximum(a, FAINT) / np.where(none, 1, at)) - np.log(np.maximum(b, FAINT) / np.where(none, 1, bt))
+        return np.where(none | ((a <= 0) & (b <= 0)), np.nan, out), (a > 0) & (b > 0)
+    whole, both = times_as_many(np.ones(recheck.WARDS))
+    return float(whole) if both else math.nan, times_as_many(times)[0]
+
+
+def verdict(rate, low, high, events):
+    if not (math.isfinite(rate) and events > 0) or math.isnan(low) or math.isnan(high):
+        return VERDICTS[3]
+    if low > 0:
+        return VERDICTS[0] if rate >= MUCH * events else VERDICTS[1]
+    return VERDICTS[2] if high < MUCH * events else VERDICTS[3]
+
+
+def tests(city, seen, events, times, run=spread):
+    """For each of the two tests (calling rate, low, high, events, low, high, verdict), and the regression of the calling rate."""
+    plain = Seen(events, np.ones(len(events)), np.zeros(len(events)))
+    (b, drawn), (e, e_drawn) = (steep(city.kind, city.ward, city.busy, v, times, run) for v in (seen, plain))
+    out = []
+    for r, rs, v, vs in ((b[-1], drawn[:, -1], e[-1], e_drawn[:, -1]), (*big_against_small(city.kind, city.ward, seen, times), *big_against_small(city.kind, city.ward, plain, times))):
+        low, high = explain.middle(rs)
+        out.append((r, low, high, v, *explain.middle(vs), verdict(r, low, high, v)))
+    return out, b
+
+
+def reported(rate, lies):
+    """What part of the animals gets reported at least once, if one nobody reports lies there for so many days on average."""
+    return rate / (rate + 1 / lies)
+
+
+def missed(city, events, b, lies):
+    """What part of the animals nobody reports: everywhere, and in each road class. b: the regression of the calling rate."""
+    part = reported(np.exp(b[city.kind] + b[-1] * city.busy), lies)
+    groups = [np.ones(len(part), dtype=bool)] + [city.kind == k for k in range(len(ROADS))]
+    return [1 - events[at].sum() / max((events[at] / part[at]).sum(), FAINT) for at in groups]
+
+
+# The method tried where the truth is known
+
+SECOND = 1908 / 39921           # first reports followed by another within 12 hours, in the whole city: the one number the plan had looked at
+RISE = 0.5                      # how steeply events rise with other requests in the invented cities
+PICKUP, LIE = 1.0, 3.0          # days: from the first report until the animal is gone, and without any report
+CALLS = 8                       # no more reports than this for one animal
+WORLDS = (("requests and big roads only mean more callers", 1.0, 1.0), ("they only mean more animals", 0.0, 1.0),
+          ("both by half", 0.5, 1.0), ("only more animals, and big roads are cleared twice as fast", 0.0, 2.0))
+RIGHT = {0: VERDICTS[0], 1: VERDICTS[2], 3: VERDICTS[2]}
+
+
+def invent(city, day, share, faster, rng):
+    """(a city with the real corners and made-up animals, callers and pick-ups, what part of the animals nobody reports there as
+    missed gives it). share: what part of the rise is due to callers."""
+    corners_, k = len(city.kind), city.kind
+    average = np.array([city.events[k == j].mean() if (k == j).any() else 1.0 for j in range(len(ROADS))])
+    busy = np.exp(city.busy)
+    for j in range(len(ROADS)):
+        busy[k == j] /= max(busy[k == j].mean(), FAINT) if (k == j).any() else 1
+    shape = (average[k] / average.max()) ** share * busy ** (share * RISE) * rng.lognormal(0, 0.3, corners_)
+    pickup = np.where(k == 0, PICKUP / faster, PICKUP)
+    low, high = 1e-4, 0.95
+    for _ in range(40):                                               # as many second reports as there are in the real city
+        level = (low + high) / 2
+        part = np.minimum(level * shape, 0.95)
+        rate = part / (1 - part) / LIE
+        got = rate / (rate + 1 / pickup) * -np.expm1(-(rate + 1 / pickup) * WINDOW / 24)
+        low, high = (level, high) if (got * city.events).sum() < SECOND * city.events.sum() else (low, level)
+    animals = busy ** ((1 - share) * RISE) * rng.gamma(1.0, 1.0, corners_) * rng.lognormal(0, 0.3, recheck.WARDS)[city.ward - 1]
+    for j in range(len(ROADS)):
+        at = k == j
+        if at.any():
+            animals[at] *= city.events[at].sum() / max((animals[at] * part[at]).sum(), FAINT)
+    unseen = [1 - (animals[at] * part[at]).sum() / animals[at].sum() for at in [k >= 0] + [k == j for j in range(len(ROADS))]]
+    days = sum(b - a for a, b in city.spans) / 24
+    where = np.repeat(np.arange(corners_), rng.poisson(animals))
+    r = rate[where]
+    fell = rng.uniform(0, days, len(where))
+    call = fell + rng.exponential(1, len(where)) / r
+    there = call < np.minimum(fell + rng.exponential(LIE, len(where)), days)
+    where, r, call = where[there], r[there], call[there]
+    gone = np.minimum(call + rng.exponential(1, len(where)) * pickup[where], days)
+    spot, when = [where], [call]
+    for _ in range(CALLS - 1):
+        call = call + rng.exponential(1, len(where)) / r
+        there = call < gone
+        where, r, call, gone = where[there], r[there], call[there], gone[there]
+        spot.append(where)
+        when.append(call)
+    when = np.concatenate(when)
+    hours = 24 * np.floor(when) + np.interp(when % 1, day, np.arange(25))
+    spot = np.concatenate(spot)
+    return city._replace(spot=spot, hours=hours, of=[(n,) for n in range(corners_)], near=None, spans=((0.0, 24 * days),), events=merged(spot, hours, corners_)), unseen
+
+
+def trial(city, day, cities, boot):
+    times = recheck.weights(boot)
+
+    def one(job):
+        world, n = job
+        made, unseen = invent(city, day, *WORLDS[world][1:], np.random.default_rng([world, n]))
+        seen = follow(made, day)
+        got, b = tests(made, seen, made.events, times, explain.one_by_one)
+        return got, seen.second.sum(), seen.new.sum(), missed(made, made.events, b, LIE), unseen
+    got = spread(one, [(w, n) for w in range(len(WORLDS)) for n in range(cities)])
+    good = True
+    print(f"Invented cities, {cities} of each kind")
+    for w, (name, _, _) in enumerate(WORLDS):
+        mine = got[w * cities:(w + 1) * cities]
+        print(f"\n  {name}   ({np.mean([g[1] for g in mine]):.0f} second reports, {np.mean([g[2] for g in mine]):.0f} of them to be expected from new animals)")
+        for t, label in enumerate(("other requests", "major arterials against local streets")):
+            said = collections.Counter(g[0][t][6] for g in mine)
+            print(f"    {label:38s} calling rate {np.mean([g[0][t][0] for g in mine]):+.2f}, events {np.mean([g[0][t][3] for g in mine]):+.2f}   "
+                  + ", ".join(f"{s}: {100 * k / cities:.0f}%" for s, k in said.most_common()))
+            if w in RIGHT and said[RIGHT[w]] < 0.8 * cities:
+                good = False
+        found, true = (np.mean([g[i] for g in mine], axis=0) for i in (3, 4))
+        print(f"    reported by nobody, found and (true): everywhere {found[0]:.0%} ({true[0]:.0%}), " + ", ".join(f"{r} {f:.0%} ({t:.0%})" for r, f, t in zip(ROADS, found[1:], true[1:])))
+    print("\nThe right verdict in at least 80 of 100 cities where it is one or the other: " + ("yes. The method can be used" if good else "NO. By the plan the answer stays unknown"))
+
+
+# The answer
+
+def line(label, got):
+    r, low, high, e, e_low, e_high, says = got
+    print(f"  {label:44s} {r:+.2f} ({low:+.2f} to {high:+.2f})   {e:+.2f} ({e_low:+.2f} to {e_high:+.2f})   {says}")
+
+
+def reveal(city, day, boot):
+    times = recheck.weights(boot)
+    main_ = follow(city, day)
+    seen = corners(city, main_)
+    print(f"{seen.second.sum():.0f} second reports within {WINDOW:g} hours, {seen.new.sum():.0f} of them to be expected from new animals")
+    late, expected = second_week(city, day)
+    print(f"To see whether new animals are counted rightly: in the second week, where hardly anything is left of the first, {late:.0f} "
+          f"corners got their next report, and {expected:.0f} were to be expected\n")
+    got, b = tests(city, seen, city.events, times)
+    head = f"  {'':44s} {'the calling rate rises by':26s} {'the events by':24s}"
+    names = ("1  with other requests (power of 1 + requests)", "2  local streets to major arterials (log)")
+    print(head)
+    for label, g in zip(names, got):
+        line(label, g)
+    print(f"     so on major arterials the calling rate is {math.exp(got[1][0]):.1f} times that on local streets, and the events are {math.exp(got[1][3]):.1f} times as many")
+
+    print("\nThe same in other ways\n" + head)
+    early, later = city.spans
+    for label, options in ([(f"within {h:g} hours", {"window": h}) for h in OTHERS] + [("2013 to 2021", {"spans": (early,)}), ("2022 to 2026", {"spans": (later,)}),
+                           ("a corner within 250 m counts as well", {"nearby": True})]):
+        events = to_corners(city, events_in(city, options.get("spans", city.spans)))
+        for n, g in enumerate(tests(city, corners(city, follow(city, day, **options)), events, times)[0], 1):
+            line(f"{n}  {label}", g)
+
+    print("\nBy road class and other requests, five equal parts of each class: reports a day for an animal that is left lying | events a corner")
+    parts = recheck.cells(city.kind, (city.busy, 5))
+    for k, road in enumerate(ROADS):
+        cells = [parts == c for c in sorted(set(parts[city.kind == k]))]
+        rate = [(seen.second[c].sum() - seen.new[c].sum()) / max(seen.time[c].sum(), FAINT) for c in cells]
+        print(f"  {road:16s} " + "  ".join(f"{r:5.2f}" for r in rate) + "   |  " + "  ".join(f"{city.events[c].mean():5.1f}" for c in cells))
+
+    print("\nWhat part of the animals nobody reports, if one lies there for so many days when nobody calls")
+    print(f"  {'':16s} " + "  ".join(f"{d:2d} day{'s' if d > 1 else ' '}" for d in LIES))
+    for label, *parts in zip(("everywhere", *ROADS), *(missed(city, city.events, b, d) for d in LIES)):
+        print(f"  {label:16s} " + "  ".join(f"{v:6.0%} " for v in parts))
+
+
+def read(data):
+    rows = surroundings.table(os.path.join(data, "surroundings.csv"), ["id", "ward", "road_class", "requests"])
+    where = {r["id"]: n for n, r in enumerate(rows)}
+    xy = {r["id"]: surroundings.xy(float(r["lat"]), float(r["lon"])) for r in surroundings.table(os.path.join(data, "crossings.csv"), ["id", "lat", "lon"]) if r["id"] in where}
+    if not rows or set(xy) != set(where):
+        raise ValueError("surroundings.csv is empty, or names intersections that crossings.csv lacks")
+    with open(os.path.join(data, "places.csv"), newline="", encoding="utf-8") as fh:
+        pairs = {(r["street_a"], r["street_b"]): r for r in csv.DictReader(fh)}
+    spots, spot, hours = {}, [], []
+    for pair, t in wildlife_at_intersections(os.path.join(data, "dead_animals.csv"), START.year):
+        if not any(a <= t < b for a, b in SPANS):
+            continue
+        p = pairs.get(pair)
+        if p is None:
+            raise ValueError(f"places.csv has no row for {' / '.join(pair)}: run tools/places again")
+        ids = tuple(sorted(i for i in set(p["ids"].split()) if i in where)) if p["match"] in ("one", "near") else ()
+        if ids:
+            spot.append(spots.setdefault(ids, len(spots)))
+            hours.append((t - START).total_seconds() / 3600)
+    if not spot:
+        raise ValueError("no reports at these intersections")
+    spot, hours, of = np.array(spot), np.array(hours), [tuple(where[i] for i in ids) for ids in spots]
+    near = odd.Near([tuple(np.mean([xy[i] for i in ids], axis=0)) for ids in spots])
+    pairs_ = np.array([(a, b) for b, got in enumerate(near.of) for a in got if a != b], dtype=int).reshape(-1, 2)
+    city = City(np.array([ROADS.index(r["road_class"]) for r in rows]), np.array([int(r["ward"]) for r in rows]), np.log1p([float(r["requests"]) for r in rows]),
+                None, spot, hours, of, (pairs_[:, 0], pairs_[:, 1]), tuple(((a - START).total_seconds() / 3600, (b - START).total_seconds() / 3600) for a, b in SPANS))
+    return city._replace(events=to_corners(city, events_in(city, city.spans)))
+
+
+def main(argv):
+    opts, args, data, answer = {"--cities": 100, "--boot": 2000}, argv[1:], None, False
+    while args:
+        a = args.pop(0)
+        if a == "--reveal":
+            answer = True
+        elif a in opts:
+            try:
+                opts[a] = int(args.pop(0))
+            except (IndexError, ValueError):
+                print(f"{a} needs a number", file=sys.stderr)
+                return 1
+        elif data is None and not a.startswith("-"):
+            data = a
+        else:
+            print(__doc__, file=sys.stderr)
+            return 1
+    if not (1 <= opts["--cities"] <= 10_000 and 100 <= opts["--boot"] <= 100_000):
+        print("--cities between 1 and 10000, --boot between 100 and 100000", file=sys.stderr)
+        return 1
+    try:
+        city = read(data if data is not None else os.path.join(HERE, "..", "data"))
+    except (OSError, ValueError, KeyError, IndexError, TypeError, csv.Error) as e:
+        print(f"could not read the inputs: {e!r} (run tools/surroundings first, and the tools it names)", file=sys.stderr)
+        return 1
+    day = day_by_hour(city.hours)
+    print(f"{len(city.kind)} intersections of streets, {len(city.hours)} reports at them, {city.events.sum():.0f} events\n")
+    if answer:
+        reveal(city, day, opts["--boot"])
+    else:
+        trial(city, day, opts["--cities"], min(opts["--boot"], 200))
+        print("\nThe answer is hidden (--reveal shows it)")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

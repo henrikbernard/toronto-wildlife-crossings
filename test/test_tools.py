@@ -3448,6 +3448,218 @@ class OddPlaces(unittest.TestCase):
             self.assertIn("could not read the inputs", run(odd, d)[2])
 
 
+class Eyes(unittest.TestCase):
+    """Needs numpy, like tools/explain."""
+
+    @classmethod
+    def setUpClass(cls):
+        global eyes
+        Explain.setUpClass()
+        eyes = load("eyes")
+        cls.DAY = np.concatenate([np.zeros(7), np.linspace(0, 1, 13), np.ones(5)])        # calls come between seven and seven
+
+    def invented(self, per_ward=60, seed=5):
+        """25 wards of corners, a quarter of them in each road class, before anything has happened there."""
+        rng = np.random.default_rng(seed)
+        n = 25 * per_ward
+        kind = np.tile(np.arange(4), n // 4)
+        busy = np.log1p(rng.gamma(1.0, 1.0, n) * np.array([60, 30, 15, 8])[kind])
+        events = np.array([12.0, 6.0, 3.0, 1.5])[kind]
+        near = np.array([(a, b) for a in range(n) for b in (a - 1, a + 1) if 0 <= b < n]).T
+        return eyes.City(kind, np.repeat(np.arange(1, 26), per_ward), busy, events, None, None, [(k,) for k in range(n)], tuple(near), ((0.0, 5000 * 24.0),))
+
+    def test_the_hours_of_a_day(self):
+        day = eyes.day_by_hour(np.array([8.5, 8.9, 24 + 9.0, 48 + 23.99]))
+        self.assertEqual((len(day), day[8], day[9], day[10], day[23], day[24]), (25, 0, 0.5, 0.75, 0.75, 1))
+        got = eyes.counted(np.array([3.0, 13.0, 24 + 13.0, 47.0]), self.DAY)
+        np.testing.assert_allclose(got, [0, 0.5, 1.5, 2])
+        self.assertAlmostEqual(np.diff(eyes.counted(np.array([20.0, 30.0]), self.DAY))[0], 0)       # nobody calls at night
+
+    def test_what_follows_a_first_report(self):
+        rng = random.Random(4)
+        reports = []
+        for spot in range(40):
+            t = rng.uniform(0, 300)
+            while t < 6000:
+                reports.append((spot, t))
+                t += rng.choice([0.03, 0.08, 2.0, 11.9, 12.1, 30.0, 71.0, 73.0, 335.0, 337.0, 700.0]) * rng.uniform(0.99, 1.01)
+        rng.shuffle(reports)
+        near = [(a, b) for a in range(40) for b in (a - 1, a + 1) if 0 <= b < 40]
+        rng.shuffle(near)
+        spans = ((0.0, 2500.0), (3000.0, 6000.0))
+        city = eyes.City(None, None, None, None, np.array([s for s, _ in reports]), np.array([t for _, t in reports]), [(n,) for n in range(40)],
+                         tuple(np.array(near).T), spans)
+        inside = [(s, t) for s, t in reports if any(a <= t < b for a, b in spans)]
+        events = [0] * 40
+        for spot in range(40):
+            mine = sorted(t for s, t in inside if s == spot)
+            events[spot] = sum(i == 0 or t - mine[i - 1] >= 72 for i, t in enumerate(mine))
+        np.testing.assert_array_equal(eyes.merged(np.array([s for s, _ in inside]), np.array([t for _, t in inside]), 40), events)
+        np.testing.assert_array_equal(eyes.events_in(city, spans), events)
+        self.assertLess(eyes.events_in(city, spans[1:]).sum(), sum(events))
+        for window, nearby in ((12.0, False), (12.0, True), (24.0, False)):
+            second, time, new, firsts = [0] * 40, [0.0] * 40, [0.0] * 40, 0
+            for s, t in reports:
+                if any(q == s and 0 < t - u <= 14 * 24 for q, u in reports) or not any(a <= t - 14 * 24 and t + window <= b for a, b in spans):
+                    continue
+                firsts += 1
+                spots = {s} | ({b for a, b in near if a == s} if nearby else set())
+                later = [u for q, u in reports if q in spots and 5 / 60 < u - t <= window]
+                until = min(later, default=t + window)
+                took = float(np.diff(eyes.counted(np.array([t + 5 / 60, until]), self.DAY))[0])
+                second[s] += bool(later)
+                time[s] += took
+                new[s] += took * (max(events[s] - 1, 0) + sum(events[q] for q in spots - {s})) / (5500 / 24)
+            got = eyes.follow(city, self.DAY, window, nearby=nearby)
+            self.assertGreater(firsts, 40)
+            self.assertGreater(sum(second), 10)
+            np.testing.assert_allclose(got.second, second)
+            np.testing.assert_allclose(got.time, time, atol=1e-6)
+            np.testing.assert_allclose(got.new, new, atol=1e-6)
+
+    def test_right_at_twelve_hours(self):
+        spot, minute = np.arange(20_000, 20_060), np.arange(60) / 60
+        for later, many in ((12, 60), (12 + 1 / 3600, 0)):
+            late = eyes.City(None, None, None, None, np.tile(spot, 2), np.concatenate([8761 + minute, 8761 + minute + later]), [(0,)] * 20_060, None, ((0.0, 9999.0),))
+            self.assertEqual(eyes.follow(late, self.DAY).second.sum(), many)
+
+    def test_the_second_week(self):
+        def city(*hours):
+            return eyes.City(None, None, None, None, np.zeros(len(hours), dtype=int), np.array(hours), [(0,)], None, ((0.0, 2400.0),))
+        self.assertEqual(eyes.second_week(city(2200.0, 2201.0), self.DAY), (0, 0))                   # too near the end to know its second week
+        self.assertEqual(eyes.second_week(city(1000.0, 1001.0), self.DAY), (0, 0))
+        got, expected = eyes.second_week(city(1000.0, 1200.0, 1900.0), self.DAY)
+        self.assertEqual(got, 1)
+        self.assertAlmostEqual(expected, 2 * np.diff(eyes.counted(np.array([1168.0, 1200.0]), self.DAY))[0] / 100 + 2 * 7 / 100)     # 1900 has seen no other for a week, either
+
+    def test_how_steeply(self):
+        rng = np.random.default_rng(2)
+        n = 40_000
+        kind, busy, time = rng.integers(0, 4, n), rng.normal(3, 1, n), rng.uniform(0, 3, n)
+        X = np.column_stack([kind == k for k in range(4)] + [busy]).astype(float)
+        true, new = np.array([-3.0, -3.5, -4.0, -4.5, 0.6]), 0.05 * time
+        seen = rng.poisson(time * np.exp(X @ true) + new).astype(float)
+        b = eyes.fit(X, seen, time, new, np.ones(n))
+        np.testing.assert_allclose(b, true, atol=0.12)
+        rise = time * np.exp(X @ b)
+        np.testing.assert_allclose(X.T @ ((seen / (rise + new) - 1) * rise), 0, atol=1e-3)          # the top of the likelihood
+        np.testing.assert_allclose(eyes.fit(X, seen, time, new, np.ones(n), true), b, atol=1e-5)    # from wherever it starts
+        ward = rng.integers(1, 26, n)
+        whole, drawn = eyes.steep(kind, ward, busy, eyes.Seen(seen, time, new), eyes.recheck.weights(5), eyes.explain.one_by_one)
+        np.testing.assert_allclose(whole, b, atol=1e-6)
+        times = eyes.recheck.weights(5)[2]
+        again = np.repeat(np.arange(n), times[ward - 1].astype(int))                               # a ward drawn twice counts twice
+        np.testing.assert_allclose(drawn[2], eyes.fit(X[again], seen[again], time[again], new[again], np.ones(len(again))), atol=1e-5)
+        few = np.where(kind == 3, np.where(ward == 1, seen, 0), seen)                              # local streets have second reports in one ward only
+        more = np.where(kind == 3, seen[kind == 3].sum() / time[kind == 3].sum() / 5, 0) * time + new
+        one = np.zeros((1, 25))
+        one[0, :3] = 1
+        whole, drawn = eyes.steep(kind, ward, busy, eyes.Seen(few, time, more), one, eyes.explain.one_by_one)
+        self.assertLess(whole[3], -12)
+        at = one[0][ward - 1] > 0
+        by_hand = eyes.fit(X[at], few[at], time[at], more[at], np.ones(at.sum()), true)            # where that ward has weight there is a rate
+        self.assertGreater(by_hand[3], -12)
+        np.testing.assert_allclose(drawn[0], by_hand, atol=1e-4)
+
+    def test_big_roads_against_small(self):
+        kind, ward = np.array([0, 0, 3, 3, 1]), np.array([1, 2, 1, 2, 1])
+        seen = eyes.Seen(np.array([10.0, 2, 3, 1, 99]), np.array([4.0, 4, 8, 8, 1]), np.array([2.0, 0, 1, 1, 0]))
+        times = np.zeros((2, 25))
+        times[0, 0], times[1, 1] = 3, 1
+        whole, drawn = eyes.big_against_small(kind, ward, seen, times)
+        self.assertAlmostEqual(whole, math.log((10 / 8) / (2 / 16)))
+        self.assertAlmostEqual(drawn[0], math.log((8 / 4) / (2 / 8)))
+        def second(a, b):
+            whole, drawn = eyes.big_against_small(kind[1:3], ward[:2] * 0 + 1, eyes.Seen(np.array([a, b]), np.array([4.0, 40]), np.array([1.0, 1])), times[:1])
+            return whole, drawn[0]
+        self.assertTrue(np.isnan(second(1.0, 0.5)).all())                                          # no rate on either: nothing to compare
+        for (whole, drawn), sign in ((second(1.0, 3), -1), (second(3.0, 1), 1)):                   # on one only: no number, but the interval is to know
+            self.assertTrue(math.isnan(whole) and sign * drawn > 15)
+        none = eyes.big_against_small(kind[:2], ward[:2], eyes.Seen(*(v[:2] for v in seen)), times[:1])
+        self.assertTrue(math.isnan(none[0]) and np.isnan(none[1]).all())
+
+    def test_the_verdict(self):
+        much, part, no, open_ = eyes.VERDICTS
+        for got, want in (((0.5, 0.1, 0.9, 1.0), much), ((0.49, 0.1, 0.9, 1.0), part), ((0.1, -0.1, 0.49, 1.0), no), ((0.1, -0.1, 0.5, 1.0), open_),
+                          ((0.9, -0.1, 1.9, 1.0), open_), ((-0.5, -0.8, -0.2, 1.0), no), ((0.5, 0.1, 0.9, -1.0), open_), ((0.5, math.nan, math.nan, 1.0), open_)):
+            self.assertEqual(eyes.verdict(*got), want, got)
+        self.assertAlmostEqual(eyes.reported(0.5, 2), 0.5)
+
+    def test_invented_cities(self):
+        city = self.invented()
+        for world, much in ((0, True), (1, False)):
+            made, unseen = eyes.invent(city, self.DAY, *eyes.WORLDS[world][1:], np.random.default_rng(1))
+            self.assertAlmostEqual(made.events.sum() / city.events.sum(), 1, delta=0.15)
+            self.assertEqual(len(made.hours), len(made.spot))
+            self.assertTrue(((made.hours % 24 >= 7) & (made.hours % 24 <= 19.001)).all())           # nobody calls at night here
+            seen = eyes.follow(made, self.DAY)
+            self.assertTrue(0.02 < seen.second.sum() / made.events.sum() < 0.08)
+            rate = [(seen.second[made.kind == k].sum() - seen.new[made.kind == k].sum()) / seen.time[made.kind == k].sum() for k in (0, 3)]
+            self.assertEqual(rate[0] / rate[1] > 3, much, rate)
+            self.assertEqual(unseen[4] - unseen[1] > 0.1, much, unseen)
+
+    def test_reported_by_nobody(self):
+        city = eyes.City(np.array([0, 3, 3]), None, np.array([0.0, 0, math.log(2)]), None, None, None, None, None, None)
+        b = np.array([math.log(1.0), 0, 0, math.log(0.5), 1.0])                                    # rates 1, 0.5 and 1 a day: with 3 days 3/4, 3/5 and 3/4 get reported
+        got = eyes.missed(city, np.array([6.0, 3, 6]), b, 3)
+        np.testing.assert_allclose([got[0], got[1], got[4]], [1 - 15 / 21, 1 - 6 / 8, 1 - 9 / 13])
+
+    def test_from_the_files(self):
+        with tempfile.TemporaryDirectory() as d:
+            dead = [["2014-05-01 08:00:00", "wildlife", "A ST", "B ST"], ["2014-05-01 10:00:00", "wildlife", "A ST", "B ST"], ["2014-05-01 10:00:00", "domestic", "A ST", "B ST"],
+                    ["2023-05-01 06:00:00", "wildlife", "A ST", "C ST"], ["2023-05-01 09:00:00", "wildlife", "A ST", "D ST"], ["2023-05-01 09:00:00", "wildlife", "A ST", "FAR ST"],
+                    ["2021-12-01 09:00:00", "wildlife", "A ST", "B ST"], ["2012-12-01 09:00:00", "wildlife", "A ST", "B ST"], ["2026-12-01 09:00:00", "wildlife", "A ST", "B ST"]]
+            tables = {"surroundings.csv": [["id", "ward", "road_class", "requests"], ["1", "1", "local", "0"], ["2", "3", "major arterial", "7"], ["3", "3", "major arterial", "9"]],
+                      "crossings.csv": [["id", "lat", "lon"], ["1", "43.7", "-79.4"], ["2", "43.701", "-79.4"], ["3", "43.7012", "-79.4"], ["4", "43.9", "-79.4"]],
+                      "places.csv": [["street_a", "street_b", "match", "ids"], ["A ST", "B ST", "one", "1"], ["A ST", "C ST", "near", "3 2"], ["A ST", "D ST", "near", "2 3 4"], ["A ST", "FAR ST", "one", "4"]],
+                      "dead_animals.csv": [extract.OUT] + [[t, k, "Closed", "intersection", "", a, b, "", "x"] for t, k, a, b in dead]}
+            def save():
+                for name, rows in tables.items():
+                    with open(os.path.join(d, name), "w", newline="", encoding="utf-8") as fh:
+                        csv.writer(fh).writerows(rows)
+            save()
+            city = eyes.read(d)
+            self.assertEqual((list(city.kind), list(city.ward), list(city.spot), city.of), ([3, 0, 0], [1, 3, 3], [0, 0, 1, 1], [(0,), (1, 2)]))      # two names, one place
+            np.testing.assert_allclose(city.events, [1, 0.5, 0.5])
+            np.testing.assert_allclose(city.busy, np.log([1, 8, 10]))
+            self.assertEqual(sorted(zip(*(v.tolist() for v in city.near))), [(0, 1), (1, 0)])        # about 120 m apart
+            self.assertEqual(city.spans[0][0], 0)
+            seen = eyes.corners(city, eyes.follow(city, eyes.day_by_hour(city.hours)))
+            np.testing.assert_allclose(seen.second, [1, 0.5, 0.5])
+            tables["dead_animals.csv"].append(["2024-05-01 08:00:00", "wildlife", "Closed", "intersection", "", "NEW ST", "NEWER ST", "", "x"])
+            save()
+            self.assertIn("run tools/places again", run(eyes, d)[2])
+
+    def test_hidden_until_asked(self):
+        made, _ = eyes.invent(self.invented(), self.DAY, *eyes.WORLDS[1][1:], np.random.default_rng(3))
+        half = made.spans[0][1] / 2
+        made = made._replace(near=self.invented().near, spans=((0.0, half), (half, 2 * half)))
+        was, eyes.read, shown, eyes.reveal = eyes.read, lambda data: made, eyes.reveal, lambda *a: self.fail("the answer was shown")
+        try:
+            code, out, err = run(eyes, "--cities", "1", "--boot", "100")
+            self.assertEqual((code, err), (0, ""))
+            self.assertIn("The answer is hidden", out)
+            self.assertRegex(out, "The method can be used|the answer stays unknown")
+            eyes.reveal = shown
+            code, out, err = run(eyes, "--reveal", "--boot", "100")
+            self.assertEqual((code, err), (0, ""))
+            for words in ("1  with other requests", "2  local streets to major arterials", "1  within 6 hours", "2  2022 to 2026", "1  a corner within 250 m counts as well", "everywhere"):
+                self.assertIn(words, out)
+            self.assertNotIn("nan", out)
+            self.assertRegex(out, r"2  local streets to major arterials \(log\).* it isn't who calls")
+            keep = (made.kind[made.spot] != 0) | (made.hours < half) | (made.spot % 12 == 0)            # later on hardly any of the major arterials
+            made = made._replace(spot=made.spot[keep], hours=made.hours[keep])
+            events = eyes.events_in(made, made.spans[1:])
+            code, out, err = run(eyes, "--reveal", "--boot", "100")
+            self.assertRegex(out, rf"2  2022 to 2026 .*\) +\{math.log(events[made.kind == 0].sum() / events[made.kind == 3].sum()):+.2f} \(")
+        finally:
+            eyes.read, eyes.reveal = was, shown
+        for wrong in (["--cities"], ["--cities", "0"], ["--boot", "x"], ["--open"]):
+            self.assertEqual(run(eyes, *wrong)[0], 1)
+        with tempfile.TemporaryDirectory() as d:
+            self.assertIn("could not read the inputs", run(eyes, d)[2])
+
+
 class Fetch(unittest.TestCase):
     def test_records_from_a_stream(self):
         items = [{"a": "x, [1] é", "b": [1, {"c": 2}]}, {"a": 'say "value": [', "b": []}, {"n": 3}]

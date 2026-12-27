@@ -1881,3 +1881,34 @@ the first list of places that no report could have led us to. If it doesn't, we 
 are: they are about reports.
 
 **What it can't say.** Why an animal died, or which kind it was. And how many were taken away by someone who never called.
+
+### Later the same day: one more check, and the method tried out
+
+Still before anything has been computed for any place.
+
+**One more check.** It comes from asking what can keep somebody from reporting an animal who would always do it: a road where nobody can stop, or not being able to check right away where it was. So where it is hard to
+stop, a report may come later or not at all, or name the next corner somebody recognises. A second report would then be one corner further on, and we would miss it, on big roads more often than on small ones.
+So everything is also done with second reports that name another corner up to 250 m away. How many new animals to expect there is counted at those corners too. If that changes a verdict, the same rule as for the others applies.
+
+**The tool** is `tools/eyes`. What the plan had left open: both regressions are Poisson regressions on the road class and the logarithm of 1 + other requests. November and December 2021 are missing in the City's files, so a first
+report counts only if the 14 days before it and the hours after it are covered. A report that can mean two corners (two carriageways) is followed as one place and then shared between them.
+Whether new animals are counted rightly is checked in the second week after a first report, when hardly anything is left of the first animal.
+
+**On invented cities it works.** 100 of each kind, with about as many second reports as in the real one:
+
+| What is true there | Other requests | Major arterials against local streets |
+|---|---|---|
+| they only mean more callers | "much of it could be who calls" in 100 of 100 | 100 of 100 |
+| they only mean more animals | "it isn't who calls" in 97 | 95 |
+| half and half | "much of it could be" in 100 | 100 |
+| only more animals, and big roads are cleared twice as fast | "it isn't who calls" in 95 | 100 |
+
+The plan asked for 80. So the method is used. Two things to remember when reading the answer: "much of it could be" is also what comes out where only half of it is who calls, and in the invented cities a caller is
+never told that the City knows already.
+
+The number of animals nobody reports can be checked there too. In the invented cities an animal lies for three days on average, and between 71% and 93% of them are never reported. The tool finds 76% to 96%: always too many, by 2 to 5 points in the
+whole city and by up to 7 on major arterials. The reason is that some of the animals are picked up within the 12 hours, and we count those hours as if they were still there. So as far as that goes, the answer is an upper bound. That only animals somebody has seen are
+counted at all pulls the other way.
+
+Two reviews of the tool found mistakes, and they were corrected before the answer: the years before and after 2022 were compared with the events of all years, the check in the second week mixed two groups of first reports, and where there are no
+usable second reports at all the tool would have made up a number instead of saying "can't tell".
